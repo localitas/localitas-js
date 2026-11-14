@@ -9,5 +9,8 @@
   "scripts": {
     "build": "esbuild src/index.js --bundle --minify --outfile=dist/localitas-pubsub.min.js --format=iife --global-name=LocalitasPubSub",
     "test": "node test/pubsub.test.js"
+  },
+  "devDependencies": {
+    "ws": "^8.18.0"
   }
 }
