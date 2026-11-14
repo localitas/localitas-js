@@ -6,17 +6,21 @@
  */
 
 const WebSocket = require('ws');
-const { LocalitasPubSub } = require('../src/index.js');
+const { PubSubWS } = require('../src/index.js');
 
-// Patch global WebSocket for Node.js environment
-global.WebSocket = WebSocket;
+// The client is a browser one: in a page the session cookie authenticates
+// its socket. Under Node the global WebSocket carries the API token in the
+// Authorization header instead, which is what the server reads.
+global.WebSocket = class extends WebSocket {
+  constructor(url, protocols) {
+    super(url, protocols, { headers: { Authorization: 'Bearer ' + TOKEN } });
+  }
+};
 
 const BASE_URL = 'ws://localhost:9090';
-const TOKEN = Buffer.from(JSON.stringify({
-  user_id: '11111111-1111-1111-1111-111111111111',
-  email: 'alice@test.local',
-  name: 'Alice Admin',
-})).toString('base64');
+// The integration cluster's seeded API token for alice@test.local
+// (core seeds/005_integ_api_token.sql).
+const TOKEN = 'lt_integ_a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2';
 
 const CACHE_NAME = 'integ_js_' + Date.now();
 let passed = 0;
@@ -59,7 +63,7 @@ async function testSubscribeAndPublish() {
   console.log('Test: subscribe and publish');
 
   return new Promise((resolve) => {
-    const pubsub = new LocalitasPubSub({
+    const pubsub = new PubSubWS({
       url: BASE_URL + '/apps/cache/ws/' + CACHE_NAME,
       token: TOKEN,
     });
@@ -76,7 +80,7 @@ async function testSubscribeAndPublish() {
       }, 200);
 
       setTimeout(() => {
-        assert(received.length >= 1, 'received at least 1 message, got ' + received.length);
+        assert(received.length === 1, 'received exactly 1 message, got ' + received.length);
         if (received.length > 0) {
           assert(received[0].value === '{"hello":"world"}', 'message value matches');
         }
@@ -91,7 +95,7 @@ async function testReconnectResumesCursor() {
   console.log('Test: reconnect resumes cursor');
 
   return new Promise((resolve) => {
-    const pubsub = new LocalitasPubSub({
+    const pubsub = new PubSubWS({
       url: BASE_URL + '/apps/cache/ws/' + CACHE_NAME,
       token: TOKEN,
       reconnectInterval: 500,
@@ -110,11 +114,66 @@ async function testReconnectResumesCursor() {
     }, 300);
 
     setTimeout(() => {
-      assert(messages.length >= 1, 'received msg before disconnect: ' + messages.length);
+      assert(messages.length === 1, 'received msg before disconnect exactly once: ' + messages.length);
       pubsub.disconnect();
       resolve();
     }, 1500);
   });
+}
+
+async function publishREST(channel, value) {
+  const resp = await fetch(`http://localhost:9090/apps/cache/api/caches/${CACHE_NAME}/pubsub/${channel}/publish`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + TOKEN },
+    body: JSON.stringify({ value: value }),
+  });
+  return (await resp.json()).result.seq;
+}
+
+async function lastSeqREST(channel) {
+  const resp = await fetch(`http://localhost:9090/apps/cache/api/caches/${CACHE_NAME}/pubsub/${channel}`, {
+    headers: { 'Authorization': 'Bearer ' + TOKEN },
+  });
+  return (await resp.json()).result.last_seq;
+}
+
+// A watch after the channel's noted last_seq gets what was published since,
+// and nothing before.
+async function testWatchAfterTheNotedLastSeq() {
+  console.log('Test: watch after the noted last seq');
+  await publishREST('watched', 'a');
+  await publishREST('watched', 'b');
+  const noted = await lastSeqREST('watched');
+  await publishREST('watched', 'c');
+
+  const pubsub = new PubSubWS({ url: BASE_URL + '/apps/cache/ws/' + CACHE_NAME, token: TOKEN });
+  const received = [];
+  pubsub.watch('watched', noted, (msg) => received.push(msg));
+  await sleep(1000);
+  await publishREST('watched', 'd');
+  await sleep(500);
+  pubsub.disconnect();
+  assert(JSON.stringify(received.map((m) => m.value)) === '["c","d"]',
+    'watch after ' + noted + ' got ' + JSON.stringify(received.map((m) => m.value)) + ', want ["c","d"]');
+}
+
+// A watch from the latest message gets only what comes next.
+async function testWatchLatestSeesOnlyWhatComesNext() {
+  console.log('Test: watchLatest sees only what comes next');
+  await publishREST('latest', 'old');
+  const pubsub = new PubSubWS({ url: BASE_URL + '/apps/cache/ws/' + CACHE_NAME, token: TOKEN });
+  const received = [];
+  const started = new Promise((resolve, reject) => {
+    pubsub.on('subscribed', resolve);
+    setTimeout(() => reject(new Error('the watch never started')), 10000);
+  });
+  pubsub.watchLatest('latest', (msg) => received.push(msg));
+  await started;
+  await publishREST('latest', 'new');
+  await sleep(500);
+  pubsub.disconnect();
+  assert(JSON.stringify(received.map((m) => m.value)) === '["new"]',
+    'watchLatest got ' + JSON.stringify(received.map((m) => m.value)) + ', want ["new"]');
 }
 
 async function main() {
@@ -125,6 +184,8 @@ async function main() {
     await createCache();
     await testSubscribeAndPublish();
     await testReconnectResumesCursor();
+    await testWatchAfterTheNotedLastSeq();
+    await testWatchLatestSeesOnlyWhatComesNext();
     await deleteCache();
   } catch (e) {
     console.error('Error:', e.message);

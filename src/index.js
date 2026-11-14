@@ -68,15 +68,10 @@ class PubSubWS {
       this._reconnectAttempts = 0;
       this._emit('connected');
 
-      // Re-subscribe to all channels after reconnect
+      // Re-subscribe to all channels after reconnect; a watch resumes after
+      // the last message it delivered.
       for (var channel in this._subscriptions) {
-        var sub = this._subscriptions[channel];
-        this._send({
-          action: 'subscribe',
-          channel: channel,
-          consumer: sub.consumer,
-          count: this.batchSize,
-        });
+        this._send(this._request(channel, this._subscriptions[channel]));
       }
     };
 
@@ -125,15 +120,50 @@ class PubSubWS {
    * @param {Function} callback - Called with each message: { seq, value, created_at }.
    */
   subscribe(channel, consumer, callback) {
-    this._subscriptions[channel] = { consumer: consumer, callback: callback };
+    this._start(channel, { consumer: consumer, callback: callback });
+  }
+
+  /**
+   * Watch a channel: the callback fires for each message published after
+   * afterSeq, as the server's node applies it. A watch keeps no cursor and
+   * asks the cluster for nothing. To miss nothing a later action publishes,
+   * note the channel's last_seq (GET .../pubsub/{channel}) before the action
+   * and watch after it. A reconnect resumes after the last message delivered.
+   *
+   * @param {string} channel - Channel name to watch.
+   * @param {number} afterSeq - Deliver messages after this sequence number.
+   * @param {Function} callback - Called with each message: { seq, value, channel }.
+   */
+  watch(channel, afterSeq, callback) {
+    this._start(channel, { callback: callback, watch: true, after: afterSeq, fromLatest: false });
+  }
+
+  /**
+   * watch from the channel's newest message when the watch starts: a page
+   * showing live updates.
+   *
+   * @param {string} channel - Channel name to watch.
+   * @param {Function} callback - Called with each message: { seq, value, channel }.
+   */
+  watchLatest(channel, callback) {
+    this._start(channel, { callback: callback, watch: true, after: 0, fromLatest: true });
+  }
+
+  _start(channel, sub) {
+    this._subscriptions[channel] = sub;
     if (this._isConnected()) {
-      this._send({
-        action: 'subscribe',
-        channel: channel,
-        consumer: consumer,
-        count: this.batchSize,
-      });
+      this._send(this._request(channel, sub));
     }
+  }
+
+  _request(channel, sub) {
+    if (!sub.watch) {
+      return { action: 'subscribe', channel: channel, consumer: sub.consumer, count: this.batchSize };
+    }
+    if (sub.fromLatest) {
+      return { action: 'watch', channel: channel, from_latest: true, count: this.batchSize };
+    }
+    return { action: 'watch', channel: channel, seq: sub.after, count: this.batchSize };
   }
 
   /**
@@ -212,10 +242,25 @@ class PubSubWS {
   // --- Internal ---
 
   _handleMessage(msg) {
-    this._emit(msg.type, msg);
+    // The server's greeting is the socket opening, already emitted as
+    // 'connected': a second one would run connect handlers twice.
+    if (msg.type !== 'connected') this._emit(msg.type, msg);
+
+    if (msg.type === 'subscribed' && msg.channel) {
+      var started = this._subscriptions[msg.channel];
+      if (started && started.watch && started.fromLatest) {
+        started.after = msg.seq || 0;
+        started.fromLatest = false;
+      }
+    }
 
     if (msg.type === 'message' && msg.channel) {
       var sub = this._subscriptions[msg.channel];
+      if (sub && sub.watch) {
+        // A resumed watch may resend what came before the drop.
+        if ((msg.seq || 0) <= sub.after) return;
+        sub.after = msg.seq || 0;
+      }
       if (sub && sub.callback) {
         sub.callback({
           seq: msg.seq,
