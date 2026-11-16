@@ -4,13 +4,17 @@
  * Provides real-time pub/sub with automatic reconnection, cursor-based
  * message delivery (no missed messages), and consumer group support.
  *
- * WebSocket connections must land on the Raft leader node. The client
- * auto-reconnects on disconnect, resuming from its last cursor position.
+ * Connect to any node: cache operations go through Raft from any node. The
+ * client auto-reconnects on disconnect, resuming from its last cursor
+ * position.
+ *
+ * Core authenticates the socket by the localitas_session cookie (a page
+ * served by Localitas) or an Authorization: Bearer header on the handshake
+ * (outside a browser). It reads no token from the URL.
  *
  * Usage:
  *   const pubsub = new PubSubWS({
- *     url: 'ws://localhost:8080/apps/cache/ws/my-cache',
- *     token: 'your-api-token',
+ *     url: 'ws://localhost:8090/apps/cache/ws/my-cache',
  *   });
  *
  *   pubsub.subscribe('notifications', 'ui-session-123', (msg) => {
@@ -29,14 +33,15 @@ class PubSubWS {
    *
    * @param {Object} opts - Connection options.
    * @param {string} opts.url - WebSocket URL (ws://host/apps/cache/ws/{cache}).
-   * @param {string} [opts.token] - Bearer token for authentication.
    * @param {number} [opts.reconnectInterval=2000] - Milliseconds between reconnect attempts.
    * @param {number} [opts.maxReconnectInterval=30000] - Maximum reconnect interval (exponential backoff cap).
    * @param {number} [opts.batchSize=50] - Default number of messages to fetch per read.
    */
   constructor(opts) {
+    if (opts.token !== undefined) {
+      throw new Error('PubSubWS: no token option; core authenticates the socket by the session cookie in a browser, or an Authorization: Bearer header on the handshake elsewhere');
+    }
     this.url = opts.url;
-    this.token = opts.token || '';
     this.reconnectInterval = opts.reconnectInterval || 2000;
     this.maxReconnectInterval = opts.maxReconnectInterval || 30000;
     this.batchSize = opts.batchSize || 50;
@@ -54,15 +59,9 @@ class PubSubWS {
 
   /**
    * Connect to the WebSocket server. Called automatically on construction.
-   * Handles authentication via query parameter or protocol header.
    */
   connect() {
-    var url = this.url;
-    if (this.token) {
-      url += (url.indexOf('?') >= 0 ? '&' : '?') + 'token=' + encodeURIComponent(this.token);
-    }
-
-    this._ws = new WebSocket(url);
+    this._ws = new WebSocket(this.url);
 
     this._ws.onopen = () => {
       this._reconnectAttempts = 0;
