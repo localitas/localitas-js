@@ -4,7 +4,7 @@ Browser WebSocket client for Localitas DurablePubSub. Zero dependencies.
 
 ## Usage
 
-`npm run build` bundles `src/index.js` into `dist/localitas-pubsub.min.js`, which exposes the module as the global `LocalitasPubSub`; the client class is `LocalitasPubSub.PubSubWS`. From source (`src/index.js`) it is the `PubSubWS` export.
+`npm run build` bundles `src/index.js` into `dist/localitas-pubsub.min.js`, which exposes the module as the global `LocalitasPubSub`; the client class is `LocalitasPubSub.PubSubWS`. The package's `main` is `src/index.js`, so `require('@localitas/pubsub')` gives the `PubSubWS` export; the packed package carries both (`npm pack` builds the bundle first).
 
 ```html
 <script src="localitas-pubsub.min.js"></script>
@@ -45,7 +45,7 @@ Browser WebSocket client for Localitas DurablePubSub. Zero dependencies.
 
 ## API
 
-- `new PubSubWS({ url, token, reconnectInterval, maxReconnectInterval, batchSize })` — connects at once. `url` is `ws://<host>/apps/cache/ws/<cache>`. Defaults: `reconnectInterval` 2000 ms, `maxReconnectInterval` 30000 ms, `batchSize` 50 messages per read.
+- `new PubSubWS({ url, reconnectInterval, maxReconnectInterval, batchSize })` — connects at once. `url` is `ws://<host>/apps/cache/ws/<cache>`. Defaults: `reconnectInterval` 2000 ms, `maxReconnectInterval` 30000 ms, `batchSize` 50 messages per read.
 - `subscribe(channel, consumer, callback)` — delivers the channel's messages from the consumer's cursor, so a reconnect misses nothing. The callback gets `{ seq, value, channel }`.
 - `watch(channel, afterSeq, callback)` — delivers every message published after `afterSeq`, as the node the socket is on applies it. A watch keeps no cursor. To miss nothing a later action publishes, note the channel's `last_seq` (`GET .../pubsub/{channel}`) before the action and watch after it. A reconnect resumes after the last message delivered.
 - `watchLatest(channel, callback)` — a watch that starts after the channel's newest message: a page showing live updates.
@@ -70,7 +70,28 @@ Browser WebSocket client for Localitas DurablePubSub. Zero dependencies.
 
 Connect to any node: cache operations go through Raft from any node.
 
-In a page served by Localitas, the session cookie authenticates the socket. Outside a browser, send `Authorization: Bearer <token>` on the WebSocket handshake (the tests do this under Node). The `token` option is appended to the URL as a `?token=` query parameter, which core does not read.
+Core authenticates the socket the way it authenticates any request: by the `localitas_session` cookie or an `Authorization: Bearer <token>` header. It reads no token from the URL or the WebSocket subprotocol, and a browser cannot set headers on a WebSocket, so:
+
+- In a page served by Localitas, the session cookie authenticates the socket; there is nothing to pass.
+- Outside a browser, give the global `WebSocket` the header on the handshake. Under Node with `ws` (as `test/pubsub.test.js` does):
+
+  ```js
+  const WebSocket = require('ws');
+  global.WebSocket = class extends WebSocket {
+    constructor(url, protocols) {
+      super(url, protocols, { headers: { Authorization: 'Bearer ' + process.env.LOCALITAS_API_TOKEN } });
+    }
+  };
+  ```
+
+There is no `token` option; passing one throws.
+
+## Tests
+
+```bash
+npm run test:unit   # builds, then tests the package and the client against a local WebSocket server
+npm test            # the unit tests, then the integration tests against the integration cluster (port 9090)
+```
 
 ## License
 

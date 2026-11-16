@@ -2,7 +2,7 @@
  * Integration tests for LocalitasPubSub.
  * Requires: integration cluster running (make integration-cluster-start)
  *
- * Run: node test/pubsub.test.js
+ * Run: npm test (unit tests, then these)
  */
 
 const WebSocket = require('ws');
@@ -65,7 +65,6 @@ async function testSubscribeAndPublish() {
   return new Promise((resolve) => {
     const pubsub = new PubSubWS({
       url: BASE_URL + '/apps/cache/ws/' + CACHE_NAME,
-      token: TOKEN,
     });
 
     let received = [];
@@ -97,7 +96,6 @@ async function testReconnectResumesCursor() {
   return new Promise((resolve) => {
     const pubsub = new PubSubWS({
       url: BASE_URL + '/apps/cache/ws/' + CACHE_NAME,
-      token: TOKEN,
       reconnectInterval: 500,
     });
 
@@ -146,7 +144,7 @@ async function testWatchAfterTheNotedLastSeq() {
   const noted = await lastSeqREST('watched');
   await publishREST('watched', 'c');
 
-  const pubsub = new PubSubWS({ url: BASE_URL + '/apps/cache/ws/' + CACHE_NAME, token: TOKEN });
+  const pubsub = new PubSubWS({ url: BASE_URL + '/apps/cache/ws/' + CACHE_NAME });
   const received = [];
   pubsub.watch('watched', noted, (msg) => received.push(msg));
   await sleep(1000);
@@ -161,7 +159,7 @@ async function testWatchAfterTheNotedLastSeq() {
 async function testWatchLatestSeesOnlyWhatComesNext() {
   console.log('Test: watchLatest sees only what comes next');
   await publishREST('latest', 'old');
-  const pubsub = new PubSubWS({ url: BASE_URL + '/apps/cache/ws/' + CACHE_NAME, token: TOKEN });
+  const pubsub = new PubSubWS({ url: BASE_URL + '/apps/cache/ws/' + CACHE_NAME });
   const received = [];
   const started = new Promise((resolve, reject) => {
     pubsub.on('subscribed', resolve);
