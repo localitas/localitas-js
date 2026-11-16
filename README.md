@@ -4,12 +4,13 @@ Browser WebSocket client for Localitas DurablePubSub. Zero dependencies.
 
 ## Usage
 
+`npm run build` bundles `src/index.js` into `dist/localitas-pubsub.min.js`, which exposes the module as the global `LocalitasPubSub`; the client class is `LocalitasPubSub.PubSubWS`. From source (`src/index.js`) it is the `PubSubWS` export.
+
 ```html
 <script src="localitas-pubsub.min.js"></script>
 <script>
-  var pubsub = new LocalitasPubSub({
-    url: 'ws://localhost:8080/apps/cache/ws/my-cache',
-    token: 'your-api-token',
+  var pubsub = new LocalitasPubSub.PubSubWS({
+    url: 'ws://localhost:8090/apps/cache/ws/my-cache',
   });
 
   // Subscribe to a channel (cursor-based, no missed messages)
@@ -17,11 +18,24 @@ Browser WebSocket client for Localitas DurablePubSub. Zero dependencies.
     console.log('New:', msg.value);
   });
 
-  // Publish a message
-  pubsub.publish('events', '{"type":"click"}', { maxSize: 1000 });
+  // Watch a channel: every message published after sequence 41
+  pubsub.watch('orders', 41, function(msg) {
+    console.log(msg.seq, msg.value);
+  });
+
+  // Watch from the channel's newest message when the watch starts
+  pubsub.watchLatest('status', function(msg) {
+    console.log('Live:', msg.value);
+  });
+
+  // Stop delivering a channel's messages
+  pubsub.unsubscribe('status');
+
+  // Publish a message, bounding the channel by count and by age
+  pubsub.publish('events', '{"type":"click"}', { maxSize: 1000, maxAgeSeconds: 3600 });
 
   // Consumer group acknowledgment
-  pubsub.ack('jobs', 'workers', msg.seq);
+  pubsub.ack('jobs', 'workers', 42);
 
   // Events
   pubsub.on('connected', function() { console.log('connected'); });
@@ -29,17 +43,34 @@ Browser WebSocket client for Localitas DurablePubSub. Zero dependencies.
 </script>
 ```
 
+## API
+
+- `new PubSubWS({ url, token, reconnectInterval, maxReconnectInterval, batchSize })` — connects at once. `url` is `ws://<host>/apps/cache/ws/<cache>`. Defaults: `reconnectInterval` 2000 ms, `maxReconnectInterval` 30000 ms, `batchSize` 50 messages per read.
+- `subscribe(channel, consumer, callback)` — delivers the channel's messages from the consumer's cursor, so a reconnect misses nothing. The callback gets `{ seq, value, channel }`.
+- `watch(channel, afterSeq, callback)` — delivers every message published after `afterSeq`, as the node the socket is on applies it. A watch keeps no cursor. To miss nothing a later action publishes, note the channel's `last_seq` (`GET .../pubsub/{channel}`) before the action and watch after it. A reconnect resumes after the last message delivered.
+- `watchLatest(channel, callback)` — a watch that starts after the channel's newest message: a page showing live updates.
+- `unsubscribe(channel)` — stops a subscription or watch.
+- `publish(channel, value, { maxSize, maxAgeSeconds })` — `maxSize` bounds the channel by message count; `maxAgeSeconds` expires messages older than that.
+- `ack(channel, group, seq)` — acknowledges a consumer group message.
+- `on(event, callback)` / `off(event, callback)` — events: `connected`, `disconnected`, `reconnecting`, `error`, `message`, `published`, `subscribed`, `unsubscribed`, `acked`.
+- `disconnect()` — closes the socket without reconnecting.
+
+`publish` and `ack` need write scope; the server answers an `error` event otherwise.
+
 ## Features
 
 - **Auto-reconnect** with exponential backoff
 - **Cursor-based delivery** — no missed messages on reconnect
+- **Watches** — follow a channel from a sequence number or from its newest message
 - **Broadcast** — every subscriber sees every message
 - **Consumer groups** — round-robin with acknowledgment
 - **Zero dependencies** — pure browser WebSocket API
 
 ## Connection
 
-WebSocket connections must land on the Raft leader node. Configure your reverse proxy (FRP) to route `/apps/cache/ws/*` to the leader.
+Connect to any node: cache operations go through Raft from any node.
+
+In a page served by Localitas, the session cookie authenticates the socket. Outside a browser, send `Authorization: Bearer <token>` on the WebSocket handshake (the tests do this under Node). The `token` option is appended to the URL as a `?token=` query parameter, which core does not read.
 
 ## License
 
