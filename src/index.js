@@ -12,10 +12,9 @@
  * served by Localitas) or an Authorization: Bearer header on the handshake
  * (outside a browser). It reads no token from the URL.
  *
- * Usage:
- *   const pubsub = new PubSubWS({
- *     url: 'ws://localhost:8090/apps/cache/ws/my-cache',
- *   });
+ * Usage, in a page served by Localitas (the socket is on the page's own
+ * origin: wss on an https page, ws otherwise):
+ *   const pubsub = new PubSubWS({ cache: 'my-cache' });
  *
  *   pubsub.subscribe('notifications', 'ui-session-123', (msg) => {
  *     console.log('New notification:', msg.value);
@@ -27,12 +26,34 @@
  *   pubsub.on('disconnected', () => console.log('disconnected'));
  */
 
+/**
+ * The socket URL of a PubSubWS: opts.url as given, else the cache's socket
+ * on the page's own origin, /apps/cache/ws/<cache> (wss on an https page,
+ * ws otherwise).
+ *
+ * @param {Object} opts - { cache } or { url }.
+ * @returns {string}
+ */
+function socketUrl(opts) {
+  if (opts.url) return opts.url;
+  if (!opts.cache) {
+    throw new Error('PubSubWS: pass cache, the name of the cache to connect to (the page\'s own origin is used), or url');
+  }
+  var page = typeof location !== 'undefined' ? location : null;
+  if (!page || !page.host) {
+    throw new Error('PubSubWS: no page location to take the origin of cache ' + opts.cache + ' from; outside a browser pass url');
+  }
+  var scheme = page.protocol === 'https:' ? 'wss://' : 'ws://';
+  return scheme + page.host + '/apps/cache/ws/' + encodeURIComponent(opts.cache);
+}
+
 class PubSubWS {
   /**
    * Create a new DurablePubSub client.
    *
    * @param {Object} opts - Connection options.
-   * @param {string} opts.url - WebSocket URL (ws://host/apps/cache/ws/{cache}).
+   * @param {string} [opts.cache] - Cache to connect to, on the page's own origin.
+   * @param {string} [opts.url] - WebSocket URL instead (ws://host/apps/cache/ws/{cache}), outside a page.
    * @param {number} [opts.reconnectInterval=2000] - Milliseconds between reconnect attempts.
    * @param {number} [opts.maxReconnectInterval=30000] - Maximum reconnect interval (exponential backoff cap).
    * @param {number} [opts.batchSize=50] - Default number of messages to fetch per read.
@@ -41,7 +62,7 @@ class PubSubWS {
     if (opts.token !== undefined) {
       throw new Error('PubSubWS: no token option; core authenticates the socket by the session cookie in a browser, or an Authorization: Bearer header on the handshake elsewhere');
     }
-    this.url = opts.url;
+    this.url = socketUrl(opts);
     this.reconnectInterval = opts.reconnectInterval || 2000;
     this.maxReconnectInterval = opts.maxReconnectInterval || 30000;
     this.batchSize = opts.batchSize || 50;
@@ -302,7 +323,7 @@ class PubSubWS {
 
 // Export for both CommonJS and browser global
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { PubSubWS };
+  module.exports = { PubSubWS, socketUrl };
 } else if (typeof window !== 'undefined') {
   window.PubSubWS = PubSubWS;
 }
