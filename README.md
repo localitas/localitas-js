@@ -9,9 +9,8 @@ Browser WebSocket client for Localitas DurablePubSub. Zero dependencies.
 ```html
 <script src="localitas-pubsub.min.js"></script>
 <script>
-  var pubsub = new LocalitasPubSub.PubSubWS({
-    url: 'ws://localhost:8090/apps/cache/ws/my-cache',
-  });
+  // The socket is on the page's own origin: wss on an https page, ws otherwise
+  var pubsub = new LocalitasPubSub.PubSubWS({ cache: 'my-cache' });
 
   // Subscribe to a channel (cursor-based, no missed messages)
   pubsub.subscribe('notifications', 'ui-session-123', function(msg) {
@@ -45,7 +44,8 @@ Browser WebSocket client for Localitas DurablePubSub. Zero dependencies.
 
 ## API
 
-- `new PubSubWS({ url, reconnectInterval, maxReconnectInterval, batchSize })` — connects at once. `url` is `ws://<host>/apps/cache/ws/<cache>`. Defaults: `reconnectInterval` 2000 ms, `maxReconnectInterval` 30000 ms, `batchSize` 50 messages per read.
+- `new PubSubWS({ cache, reconnectInterval, maxReconnectInterval, batchSize })` — connects at once to the cache's socket on the page's own origin, `/apps/cache/ws/<cache>` (an absolute path, so it works on pages served under `/apps/ext/<name>/...`), over `wss` on an https page and `ws` otherwise. Outside a page (Node, tests) pass `url` (`ws://<host>/apps/cache/ws/<cache>`) instead; without either, or with `cache` but no page, it throws. Defaults: `reconnectInterval` 2000 ms, `maxReconnectInterval` 30000 ms, `batchSize` 50 messages per read.
+- `socketUrl({ cache } | { url })` — the URL `new PubSubWS` connects to for those options.
 - `subscribe(channel, consumer, callback)` — delivers the channel's messages from the consumer's cursor, so a reconnect misses nothing. The callback gets `{ seq, value, channel }`.
 - `watch(channel, afterSeq, callback)` — delivers every message published after `afterSeq`, as the node the socket is on applies it. A watch keeps no cursor. To miss nothing a later action publishes, note the channel's `last_seq` (`GET .../pubsub/{channel}`) before the action and watch after it. A reconnect resumes after the last message delivered.
 - `watchLatest(channel, callback)` — a watch that starts after the channel's newest message: a page showing live updates.
