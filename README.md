@@ -44,7 +44,7 @@ Browser WebSocket client for Localitas DurablePubSub. Zero dependencies.
 
 ## API
 
-- `new PubSubWS({ cache, reconnectInterval, maxReconnectInterval, batchSize })` — connects at once to the cache's socket on the page's own origin, `/apps/cache/ws/<cache>` (an absolute path, so it works on pages served under `/apps/ext/<name>/...`), over `wss` on an https page and `ws` otherwise. Outside a page (Node, tests) pass `url` (`ws://<host>/apps/cache/ws/<cache>`) instead; without either, or with `cache` but no page, it throws. Defaults: `reconnectInterval` 2000 ms, `maxReconnectInterval` 30000 ms, `batchSize` 50 messages per read.
+- `new PubSubWS({ cache, batchSize })` — connects at once to the cache's socket on the page's own origin, `/apps/cache/ws/<cache>` (an absolute path, so it works on pages served under `/apps/ext/<name>/...`), over `wss` on an https page and `ws` otherwise. Outside a page (Node, tests) pass `url` (`ws://<host>/apps/cache/ws/<cache>`) instead; without either, or with `cache` but no page, it throws. Default `batchSize`: 50 messages per read.
 - `socketUrl({ cache } | { url })` — the URL `new PubSubWS` connects to for those options.
 - `subscribe(channel, consumer, callback)` — delivers the channel's messages from the consumer's cursor, so a reconnect misses nothing. The callback gets `{ seq, value, channel }`.
 - `watch(channel, afterSeq, callback)` — delivers every message published after `afterSeq`, as the node the socket is on applies it. A watch keeps no cursor. To miss nothing a later action publishes, note the channel's `last_seq` (`GET .../pubsub/{channel}`) before the action and watch after it. A reconnect resumes after the last message delivered.
@@ -52,14 +52,14 @@ Browser WebSocket client for Localitas DurablePubSub. Zero dependencies.
 - `unsubscribe(channel)` — stops a subscription or watch.
 - `publish(channel, value, { maxSize, maxAgeSeconds })` — `maxSize` bounds the channel by message count; `maxAgeSeconds` expires messages older than that.
 - `ack(channel, group, seq)` — acknowledges a consumer group message.
-- `on(event, callback)` / `off(event, callback)` — events: `connected`, `disconnected`, `reconnecting`, `error`, `message`, `published`, `subscribed`, `unsubscribed`, `acked`.
+- `on(event, callback)` / `off(event, callback)` — events: `connected`, `disconnected`, `reconnecting` (`{ attempt }`), `error`, `message`, `published`, `subscribed`, `unsubscribed`, `acked`. An `error` carrying an `Error` ends reconnecting: core, ready, refused the socket (an unknown cache, no access), or its readiness answer was not one.
 - `disconnect()` — closes the socket without reconnecting.
 
 `publish` and `ack` need write scope; the server answers an `error` event otherwise.
 
 ## Features
 
-- **Auto-reconnect** with exponential backoff
+- **Reconnect when core is ready** — a dropped socket waits on core's readiness long poll (`GET /api/system/ready?phase=ready&timeout=25s`, answered at the transition) and reconnects then; only while core is not listening at all does it dial again, after a backoff from 100 ms to 5 s
 - **Cursor-based delivery** — no missed messages on reconnect
 - **Watches** — follow a channel from a sequence number or from its newest message
 - **Broadcast** — every subscriber sees every message
