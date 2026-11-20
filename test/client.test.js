@@ -6,6 +6,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
+const http = require('node:http');
 const path = require('node:path');
 const vm = require('node:vm');
 const { execFileSync } = require('node:child_process');
@@ -123,4 +124,107 @@ test('a token option is refused: core reads no token from the URL', () => {
   assert.ok(err, 'a token option was accepted');
   assert.match(err.message, /session cookie/);
   assert.match(err.message, /Authorization/);
+});
+
+/**
+ * Core's readiness long poll and a cache socket on one port. A readiness
+ * question with a timeout is held until core is ready; refuse makes every
+ * handshake fail.
+ */
+async function startCore({ ready = true, refuse = false } = {}) {
+  const core = { ready, refuse, asks: [], events: [], waiters: [], held: [], sockets: [] };
+  core.event = (e) => {
+    const waiter = core.waiters.shift();
+    if (waiter) waiter(e);
+    else core.events.push(e);
+  };
+  core.next = () => {
+    if (core.events.length) return Promise.resolve(core.events.shift());
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('core heard nothing from the client')), 5000);
+      core.waiters.push((e) => { clearTimeout(timer); resolve(e); });
+    });
+  };
+  core.becomeReady = () => {
+    core.ready = true;
+    for (const answer of core.held.splice(0)) answer();
+  };
+  core.server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://core');
+    if (url.pathname !== '/api/system/ready') {
+      res.writeHead(404).end();
+      return;
+    }
+    core.asks.push(url.searchParams);
+    core.event('ready');
+    const answer = () => {
+      if (res.writableEnded) return;
+      const status = core.ready ? 200 : 503;
+      const headers = { 'Content-Type': 'application/json' };
+      if (!core.ready) headers['Retry-After'] = '1';
+      res.writeHead(status, headers).end(JSON.stringify({ phase: core.ready ? 'ready' : 'serving', want: 'ready', ready: core.ready }));
+    };
+    if (core.ready || !/[1-9]/.test(url.searchParams.get('timeout') || '')) answer();
+    else core.held.push(answer);
+  });
+  core.wss = new WebSocketServer({
+    server: core.server,
+    verifyClient: (_, done) => {
+      core.event('handshake');
+      if (core.refuse) done(false, 404);
+      else done(true);
+    },
+  });
+  core.wss.on('connection', (socket) => {
+    core.sockets.push(socket);
+    core.event('connection');
+  });
+  await new Promise((r) => core.server.listen(0, '127.0.0.1', r));
+  core.url = 'ws://127.0.0.1:' + core.server.address().port + '/apps/cache/ws/c';
+  core.close = () => {
+    core.becomeReady();
+    core.wss.close();
+    core.server.closeAllConnections();
+    core.server.close();
+  };
+  return core;
+}
+
+test('a socket core drops waits on core\'s readiness long poll before reconnecting', async () => {
+  const { PubSubWS } = require(ROOT);
+  const core = await startCore();
+  const pubsub = new PubSubWS({ url: core.url });
+  try {
+    assert.deepStrictEqual([await core.next(), await core.next()], ['handshake', 'connection']);
+    core.ready = false;
+    core.sockets[0].close(1001);
+
+    assert.strictEqual(await core.next(), 'ready', 'the client reconnected before core\'s readiness answered');
+    const q = core.asks[0];
+    assert.strictEqual(q.get('phase'), 'ready');
+    assert.match(q.get('timeout') || '', /[1-9]/, 'readiness asked with timeout ' + q.get('timeout') + ': not a long poll');
+
+    core.becomeReady();
+    assert.deepStrictEqual([await core.next(), await core.next()], ['handshake', 'connection']);
+    assert.strictEqual(core.asks.length, 1, 'more than one readiness request: polled, not one long poll');
+  } finally {
+    pubsub.disconnect();
+    core.close();
+  }
+});
+
+test('a socket core refuses while it is ready is not retried', async () => {
+  const { PubSubWS } = require(ROOT);
+  const core = await startCore({ refuse: true });
+  const pubsub = new PubSubWS({ url: core.url });
+  const refused = new Promise((resolve) => pubsub.on('error', (e) => { if (e instanceof Error) resolve(e); }));
+  try {
+    assert.deepStrictEqual([await core.next(), await core.next(), await core.next()], ['handshake', 'ready', 'handshake']);
+    const err = await refused;
+    assert.match(err.message, /refused/);
+    assert.deepStrictEqual(core.events, [], 'the client tried again after core, ready, refused its socket');
+  } finally {
+    pubsub.disconnect();
+    core.close();
+  }
 });

@@ -96,7 +96,6 @@ async function testReconnectResumesCursor() {
   return new Promise((resolve) => {
     const pubsub = new PubSubWS({
       url: BASE_URL + '/apps/cache/ws/' + CACHE_NAME,
-      reconnectInterval: 500,
     });
 
     let messages = [];

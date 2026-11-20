@@ -4,9 +4,11 @@
  * Provides real-time pub/sub with automatic reconnection, cursor-based
  * message delivery (no missed messages), and consumer group support.
  *
- * Connect to any node: cache operations go through Raft from any node. The
- * client auto-reconnects on disconnect, resuming from its last cursor
- * position.
+ * Connect to any node: cache operations go through Raft from any node. When
+ * the socket drops, the client waits until core is ready (its readiness long
+ * poll, answered at the transition) and reconnects, resuming from its last
+ * cursor position. A socket core refuses while it is ready (an unknown cache,
+ * no access) is not tried again: the client emits an Error on 'error'.
  *
  * Core authenticates the socket by the localitas_session cookie (a page
  * served by Localitas) or an Authorization: Bearer header on the handshake
@@ -47,6 +49,89 @@ function socketUrl(opts) {
   return scheme + page.host + '/apps/cache/ws/' + encodeURIComponent(opts.cache);
 }
 
+// How long core holds one readiness question before answering that the node
+// is not there yet: under core's shortest HTTP write timeout (30 s), which
+// would cut a longer one.
+var READY_POLL_TIMEOUT_S = 25;
+var REDIAL_FIRST_MS = 100;
+var REDIAL_MAX_MS = 5000;
+
+/**
+ * The readiness long poll of the core serving the socket at url.
+ *
+ * @param {string} url - The socket URL.
+ * @returns {string}
+ */
+function readyUrl(url) {
+  var u = new URL(url);
+  u.protocol = u.protocol === 'wss:' ? 'https:' : 'http:';
+  u.pathname = '/api/system/ready';
+  u.search = '?phase=ready&timeout=' + READY_POLL_TIMEOUT_S + 's';
+  u.hash = '';
+  return u.toString();
+}
+
+function delay(ms, signal) {
+  return new Promise(function(resolve, reject) {
+    var timer = setTimeout(function() {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    function onAbort() {
+      clearTimeout(timer);
+      reject(signal.reason);
+    }
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+/**
+ * Wait until the core serving the socket at url is ready, asking its
+ * readiness long poll again while core answers that it is not there yet (the
+ * poll's timeout passed, or it drains: its next boot follows). Rejects when
+ * signal aborts, and when core's answer is not a readiness answer.
+ *
+ * @param {string} url - The socket URL.
+ * @param {AbortSignal} signal - Ends the wait.
+ * @returns {Promise<void>}
+ */
+async function waitReady(url, signal) {
+  var target = readyUrl(url);
+  var redial = REDIAL_FIRST_MS;
+  for (;;) {
+    var resp;
+    try {
+      resp = await fetch(target, { signal: signal, credentials: 'same-origin' });
+    } catch (e) {
+      if (signal.aborted) throw e;
+      // Core is not listening: the one case with no event to wait on (a
+      // page cannot tell a refused connection from other network failures),
+      // so dial again after a bounded backoff.
+      await delay(redial, signal);
+      redial = Math.min(2 * redial, REDIAL_MAX_MS);
+      continue;
+    }
+    redial = REDIAL_FIRST_MS;
+    var text = await resp.text();
+    var answer = null;
+    try {
+      answer = JSON.parse(text);
+    } catch (e) {
+      answer = null;
+    }
+    if ((resp.status !== 200 && resp.status !== 503) || !answer || answer.ready !== (resp.status === 200)) {
+      throw new Error('PubSubWS: GET ' + target + ': ' + resp.status + ' is not core\'s readiness answer: ' + text);
+    }
+    if (answer.ready) return;
+    if (answer.phase === 'draining' || answer.phase === 'stopped') {
+      // A draining node answers at once until its HTTP stops; core says when
+      // to ask again.
+      var retryAfter = Number(resp.headers.get('Retry-After') || '1');
+      await delay((retryAfter >= 0 ? retryAfter : 1) * 1000, signal);
+    }
+  }
+}
+
 class PubSubWS {
   /**
    * Create a new DurablePubSub client.
@@ -54,8 +139,6 @@ class PubSubWS {
    * @param {Object} opts - Connection options.
    * @param {string} [opts.cache] - Cache to connect to, on the page's own origin.
    * @param {string} [opts.url] - WebSocket URL instead (ws://host/apps/cache/ws/{cache}), outside a page.
-   * @param {number} [opts.reconnectInterval=2000] - Milliseconds between reconnect attempts.
-   * @param {number} [opts.maxReconnectInterval=30000] - Maximum reconnect interval (exponential backoff cap).
    * @param {number} [opts.batchSize=50] - Default number of messages to fetch per read.
    */
   constructor(opts) {
@@ -63,8 +146,6 @@ class PubSubWS {
       throw new Error('PubSubWS: no token option; core authenticates the socket by the session cookie in a browser, or an Authorization: Bearer header on the handshake elsewhere');
     }
     this.url = socketUrl(opts);
-    this.reconnectInterval = opts.reconnectInterval || 2000;
-    this.maxReconnectInterval = opts.maxReconnectInterval || 30000;
     this.batchSize = opts.batchSize || 50;
 
     this._ws = null;
@@ -72,6 +153,7 @@ class PubSubWS {
     this._listeners = {};      // event -> [callbacks]
     this._reconnectAttempts = 0;
     this._intentionalClose = false;
+    this._waiting = null;
 
     this.connect();
   }
@@ -82,9 +164,21 @@ class PubSubWS {
    * Connect to the WebSocket server. Called automatically on construction.
    */
   connect() {
+    this._open(false);
+  }
+
+  /**
+   * Open the socket. One opened right after core answered it is ready that
+   * core then refuses is a fault no waiting mends.
+   *
+   * @param {boolean} afterReady - Core has just answered it is ready.
+   */
+  _open(afterReady) {
+    var opened = false;
     this._ws = new WebSocket(this.url);
 
     this._ws.onopen = () => {
+      opened = true;
       this._reconnectAttempts = 0;
       this._emit('connected');
 
@@ -97,9 +191,12 @@ class PubSubWS {
 
     this._ws.onclose = () => {
       this._emit('disconnected');
-      if (!this._intentionalClose) {
-        this._reconnect();
+      if (this._intentionalClose) return;
+      if (afterReady && !opened) {
+        this._emit('error', new Error('PubSubWS: core is ready but refused the socket at ' + this.url));
+        return;
       }
+      this._reconnect();
     };
 
     this._ws.onerror = (err) => {
@@ -122,6 +219,10 @@ class PubSubWS {
    */
   disconnect() {
     this._intentionalClose = true;
+    if (this._waiting) {
+      this._waiting.abort();
+      this._waiting = null;
+    }
     if (this._ws) {
       this._ws.close();
       this._ws = null;
@@ -303,15 +404,16 @@ class PubSubWS {
 
   _reconnect() {
     this._reconnectAttempts++;
-    var delay = Math.min(
-      this.reconnectInterval * Math.pow(1.5, this._reconnectAttempts - 1),
-      this.maxReconnectInterval
-    );
-    if (delay >= this.maxReconnectInterval) {
-      this._reconnectAttempts = 0;
-    }
-    this._emit('reconnecting', { attempt: this._reconnectAttempts, delay: delay });
-    setTimeout(() => this.connect(), delay);
+    this._emit('reconnecting', { attempt: this._reconnectAttempts });
+    var waiting = new AbortController();
+    this._waiting = waiting;
+    waitReady(this.url, waiting.signal).then(() => {
+      if (waiting.signal.aborted) return;
+      this._waiting = null;
+      this._open(true);
+    }, (err) => {
+      if (!waiting.signal.aborted) this._emit('error', err);
+    });
   }
 
   _emit(event, data) {
