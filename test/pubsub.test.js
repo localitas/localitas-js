@@ -17,7 +17,13 @@ global.WebSocket = class extends WebSocket {
   }
 };
 
-const BASE_URL = 'ws://localhost:9090';
+// The integration cluster's node 1, which core's Makefile exports: its port
+// is the cluster's own.
+const HTTP_URL = process.env.INTEG_NODE1_URL;
+if (!HTTP_URL) {
+  throw new Error("INTEG_NODE1_URL is not set: run the suite through core's make test-localitas-js");
+}
+const BASE_URL = 'ws' + HTTP_URL.slice('http'.length);
 // The integration cluster's seeded API token for alice@test.local
 // (core seeds/005_integ_api_token.sql).
 const TOKEN = 'lt_integ_a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2';
@@ -37,7 +43,7 @@ function assert(condition, msg) {
 }
 
 async function createCache() {
-  const resp = await fetch(`http://localhost:9090/apps/cache/api/caches`, {
+  const resp = await fetch(`${HTTP_URL}/apps/cache/api/caches`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -49,7 +55,7 @@ async function createCache() {
 }
 
 async function deleteCache() {
-  await fetch(`http://localhost:9090/apps/cache/api/caches/${CACHE_NAME}`, {
+  await fetch(`${HTTP_URL}/apps/cache/api/caches/${CACHE_NAME}`, {
     method: 'DELETE',
     headers: { 'Authorization': 'Bearer ' + TOKEN },
   });
@@ -119,7 +125,7 @@ async function testReconnectResumesCursor() {
 }
 
 async function publishREST(channel, value) {
-  const resp = await fetch(`http://localhost:9090/apps/cache/api/caches/${CACHE_NAME}/pubsub/${channel}/publish`, {
+  const resp = await fetch(`${HTTP_URL}/apps/cache/api/caches/${CACHE_NAME}/pubsub/${channel}/publish`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + TOKEN },
     body: JSON.stringify({ value: value }),
@@ -128,7 +134,7 @@ async function publishREST(channel, value) {
 }
 
 async function lastSeqREST(channel) {
-  const resp = await fetch(`http://localhost:9090/apps/cache/api/caches/${CACHE_NAME}/pubsub/${channel}`, {
+  const resp = await fetch(`${HTTP_URL}/apps/cache/api/caches/${CACHE_NAME}/pubsub/${channel}`, {
     headers: { 'Authorization': 'Bearer ' + TOKEN },
   });
   return (await resp.json()).result.last_seq;
