@@ -1,0 +1,122 @@
+/**
+ * DataClient against the integration cluster, through both of its nodes:
+ * databases, tables, rows, SQL and transactions, search, the vault and
+ * time-series queries. Run through core's make test-localitas-js, which
+ * names the cluster's nodes (INTEG_NODE1_URL, INTEG_NODE2_URL).
+ */
+
+const { describe, it, before, after } = require('node:test');
+const assert = require('node:assert');
+const { DataClient, APIError } = require('../src/index.js');
+
+const NODE1_URL = process.env.INTEG_NODE1_URL;
+const NODE2_URL = process.env.INTEG_NODE2_URL;
+if (!NODE1_URL || !NODE2_URL) {
+  throw new Error("INTEG_NODE1_URL and INTEG_NODE2_URL are not set: run the suite through core's make test-localitas-js");
+}
+// The integration cluster's seeded API token for alice@test.local, an admin
+// (core seeds/005_integ_api_token.sql).
+const TOKEN = 'lt_integ_a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2';
+
+// The client is a browser one: in a page the session cookie signs its calls
+// in. Under Node, fetch carries the API token in the Authorization header
+// instead, which is what core reads.
+const pageFetch = global.fetch;
+global.fetch = (url, init) => pageFetch(url, { ...init, headers: { ...(init && init.headers), Authorization: 'Bearer ' + TOKEN } });
+
+const unique = (prefix) => prefix + '_' + process.hrtime.bigint();
+const MINUTE = 60 * 1000;
+
+describe('DataClient: databases, rows, SQL', () => {
+  const node1 = new DataClient({ url: NODE1_URL });
+  const node2 = new DataClient({ url: NODE2_URL });
+  let db;
+
+  before(async () => {
+    db = await node1.createDatabase(unique('js_data'));
+  });
+  after(async () => {
+    await node1.deleteDatabase(db.id);
+  });
+
+  it('writes through one node what the other reads', async () => {
+    assert.strictEqual((await node2.getDatabase(db.id)).id, db.id);
+    assert.ok((await node2.listDatabases()).some((d) => d.id === db.id));
+
+    await node1.sqlExec(db.id, 'CREATE TABLE IF NOT EXISTS note (id INTEGER PRIMARY KEY, body TEXT, raw BLOB, n REAL)');
+    await node1.sqlExec(db.id, 'INSERT INTO note (id, body, raw, n) VALUES (?, ?, ?, ?)', 1, 'the quick brown fox', new Uint8Array([0, 1, 255]), 2.5);
+    const read = await node2.sqlQuery(db.id, 'SELECT body, raw, n FROM note WHERE id = ?', 1);
+    assert.deepStrictEqual(read.columns, ['body', 'raw', 'n']);
+    assert.deepStrictEqual(read.rows, [['the quick brown fox', new Uint8Array([0, 1, 255]), 2.5]]);
+
+    const table = (await node2.listTables(db.id)).find((t) => t.name === 'note');
+    const row = await node2.insertRow(db.id, table.id, { id: 2, body: 'a lazy dog' });
+    await node1.updateRow(db.id, table.id, row.id, { body: 'a sleeping dog' });
+    assert.strictEqual((await node2.getRow(db.id, table.id, row.id)).values.body, 'a sleeping dog');
+    assert.deepStrictEqual((await node2.listRows(db.id, table.id)).map((r) => r.values.body).sort(), ['a sleeping dog', 'the quick brown fox']);
+    await node1.deleteRow(db.id, table.id, row.id);
+    assert.deepStrictEqual((await node2.listRows(db.id, table.id)).map((r) => r.values.body), ['the quick brown fox']);
+  });
+
+  it('applies a transaction once, unless its condition holds', async () => {
+    await node1.sqlExec(db.id, 'CREATE TABLE IF NOT EXISTS claim (k TEXT PRIMARY KEY)');
+    const statements = [{ sql: 'INSERT INTO claim (k) VALUES (?)', args: ['x'] }];
+    const unless = { sql: 'SELECT 1 FROM claim WHERE k = ?', args: ['x'] };
+    assert.notStrictEqual((await node1.sqlTransaction(db.id, statements, unless)).skipped, true);
+    assert.strictEqual((await node2.sqlTransaction(db.id, statements, unless)).skipped, true);
+    assert.deepStrictEqual((await node2.sqlQuery(db.id, 'SELECT COUNT(*) FROM claim')).rows, [[1]]);
+  });
+
+  it('finds a row by its text', async () => {
+    await node1.sqlExec(db.id, 'CREATE TABLE IF NOT EXISTS doc (body TEXT)');
+    const word = unique('zebra').replace(/_/g, '');
+    await node1.sqlExec(db.id, 'INSERT INTO doc (body) VALUES (?)', 'a ' + word + ' crossed');
+    const found = await node2.searchFts(word, 10, db.id);
+    assert.ok(JSON.stringify(found).includes(word), 'search for ' + word + ' found ' + JSON.stringify(found));
+  });
+});
+
+describe('DataClient: vault', () => {
+  const node1 = new DataClient({ url: NODE1_URL });
+  const node2 = new DataClient({ url: NODE2_URL });
+
+  it('creates, reads, changes and deletes a credential through both nodes', async () => {
+    const cred = await node1.vaultCreateCredential(unique('js_cred'), { url: 'https://example.test', data: { password: 'one' } });
+    try {
+      assert.strictEqual((await node2.vaultGetCredential(cred.public_id)).name, cred.name);
+      assert.ok((await node2.vaultListCredentials()).some((c) => c.public_id === cred.public_id));
+      assert.deepStrictEqual(await node2.vaultGetSecrets(cred.public_id), { password: 'one' });
+      await node2.vaultUpdateSecrets(cred.public_id, { password: 'two' });
+      assert.deepStrictEqual(await node1.vaultGetSecrets(cred.public_id), { password: 'two' });
+      await node1.vaultUpdateCredential(cred.public_id, cred.name + ' renamed', { data: { password: 'three' } });
+      assert.strictEqual((await node2.vaultGetCredential(cred.public_id)).name, cred.name + ' renamed');
+    } finally {
+      await node1.vaultDeleteCredential(cred.public_id);
+    }
+    await assert.rejects(node2.vaultGetCredential(cred.public_id), APIError);
+  });
+});
+
+describe('DataClient: queryMetrics', () => {
+  it('reads through one node the points written through the other', async () => {
+    const metric = unique('sdk.js.query');
+    const at = new Date(Math.floor(Date.now() / 1000) * 1000 - MINUTE);
+    const resp = await fetch(NODE1_URL + '/apps/tsdb/api/ingest', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ metrics: [
+        { name: metric, value: 1.5, type: 'gauge', tags: { host: 'a' }, timestamp: at.toISOString() },
+        { name: metric, value: 2.5, type: 'gauge', tags: { host: 'b' }, timestamp: at.toISOString() },
+      ] }),
+    });
+    assert.strictEqual(resp.status, 200, await resp.text());
+
+    const reader = new DataClient({ url: NODE2_URL });
+    const from = new Date(at.getTime() - 5 * MINUTE);
+    const series = await reader.queryMetrics(metric, { from, to: new Date(at.getTime() + 5 * MINUTE) });
+    assert.deepStrictEqual(series.map((s) => [s.tags.host, s.points.map((p) => p.value)]).sort(), [['a', [1.5]], ['b', [2.5]]]);
+    const onlyB = await reader.queryMetrics(metric, { from, tags: { host: 'b' } });
+    assert.deepStrictEqual(onlyB.map((s) => [s.metric, s.tags, s.points.map((p) => p.value)]), [[metric, { host: 'b' }, [2.5]]]);
+    assert.deepStrictEqual(await reader.queryMetrics(metric, { from: new Date(at.getTime() + MINUTE) }), []);
+  });
+});

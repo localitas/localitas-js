@@ -425,7 +425,8 @@ class PubSubWS {
 
 // Export for both CommonJS and browser global
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { PubSubWS, socketUrl };
+  var data = require('./data.js');
+  module.exports = { PubSubWS, socketUrl, DataClient: data.DataClient, APIError: data.APIError };
 } else if (typeof window !== 'undefined') {
   window.PubSubWS = PubSubWS;
 }

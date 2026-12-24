@@ -1,0 +1,302 @@
+/**
+ * Localitas data API, vault and time-series queries — browser client.
+ *
+ * The same calls as the Go, Python and Node SDKs, by the same names, over
+ * fetch. In a page served by Localitas the calls go to the page's own origin
+ * and core signs them in by the localitas_session cookie; outside a page
+ * pass url, the core's address, and send the Authorization header with
+ * fetch (core reads no token from the URL, and this client takes none).
+ *
+ * Usage, in a page served by Localitas:
+ *   const data = new DataClient();
+ *   const db = await data.createDatabase('notes');
+ *   await data.sqlExec(db.id, 'CREATE TABLE IF NOT EXISTS note (body TEXT)');
+ *   await data.sqlExec(db.id, 'INSERT INTO note (body) VALUES (?)', 'hello');
+ *   const { rows } = await data.sqlQuery(db.id, 'SELECT body FROM note');
+ *
+ * A value of SQL, of a row, or of an argument is as JavaScript holds it: a
+ * Number, a string, null, a Uint8Array (a BLOB), and a BigInt for an integer
+ * beyond 2^53 where the browser can write and read one exactly
+ * (JSON.rawJSON and JSON.parse's source text).
+ */
+
+/**
+ * A call core answered with an error status.
+ */
+class APIError extends Error {
+  constructor(method, path, statusCode, body) {
+    super(method + ' ' + path + ': ' + statusCode + ' ' + body);
+    this.name = 'APIError';
+    this.method = method;
+    this.path = path;
+    this.statusCode = statusCode;
+    this.body = body;
+  }
+}
+
+function esc(s) {
+  return encodeURIComponent(String(s));
+}
+
+function toBase64(bytes) {
+  var s = '';
+  for (var i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+  return btoa(s);
+}
+
+function fromBase64(text) {
+  var s = atob(text);
+  var bytes = new Uint8Array(s.length);
+  for (var i = 0; i < s.length; i++) bytes[i] = s.charCodeAt(i);
+  return bytes;
+}
+
+var NON_FINITE = { Infinity: Infinity, '-Infinity': -Infinity, NaN: NaN };
+var INTEGER_LITERAL = /^-?\d+$/;
+
+// A Uint8Array is written as a BLOB, {"base64": ...}, as the data API binds
+// one, and a number JSON has none for as {"real": "Infinity"}, which core
+// refuses as an argument where JSON.stringify would bind NULL.
+function stringifyJSON(body) {
+  return JSON.stringify(body, function replace(key, value) {
+    var raw = this[key];
+    if (raw instanceof Uint8Array) return { base64: toBase64(raw) };
+    if (typeof value === 'bigint') {
+      if (typeof JSON.rawJSON !== 'function') {
+        throw new TypeError('DataClient: this browser cannot write the integer ' + value + ' exactly (no JSON.rawJSON)');
+      }
+      return JSON.rawJSON(value.toString());
+    }
+    if (typeof value === 'number' && !Number.isFinite(value)) {
+      return { real: Number.isNaN(value) ? 'NaN' : (value > 0 ? 'Infinity' : '-Infinity') };
+    }
+    return value;
+  });
+}
+
+function parseJSON(text) {
+  return JSON.parse(text, function revive(key, value, context) {
+    if (typeof value === 'number' && !Number.isSafeInteger(value) && context && INTEGER_LITERAL.test(context.source)) {
+      return BigInt(context.source);
+    }
+    return value;
+  });
+}
+
+/** A value as the data API writes it, as JavaScript holds it. */
+function sqlValue(value) {
+  if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+    var keys = Object.keys(value);
+    if (keys.length === 1 && keys[0] === 'base64' && typeof value.base64 === 'string') return fromBase64(value.base64);
+    if (keys.length === 1 && keys[0] === 'real' && value.real in NON_FINITE) return NON_FINITE[value.real];
+  }
+  return value;
+}
+
+/** A row the data API answers ({values: {...}}) with its values as
+ *  JavaScript holds them. */
+function withSQLValues(row) {
+  if (row && typeof row.values === 'object' && row.values !== null) {
+    var values = {};
+    for (var k in row.values) values[k] = sqlValue(row.values[k]);
+    return Object.assign({}, row, { values: values });
+  }
+  return row;
+}
+
+class DataClient {
+  /**
+   * @param {Object} [opts]
+   * @param {string} [opts.url] - The core's address (http://host:port), outside a page; in a page, its own origin.
+   */
+  constructor(opts) {
+    opts = opts || {};
+    if (opts.token !== undefined) {
+      throw new Error('DataClient: no token option; core signs a page\'s calls in by the session cookie, and elsewhere by an Authorization header sent with fetch');
+    }
+    if (!opts.url && (typeof location === 'undefined' || !location.host)) {
+      throw new Error('DataClient: no page location to call core on; outside a browser pass url');
+    }
+    this.url = (opts.url || '').replace(/\/+$/, '');
+  }
+
+  async _do(method, path, body) {
+    var init = { method: method, headers: {}, credentials: 'same-origin' };
+    if (body !== undefined) {
+      init.headers['Content-Type'] = 'application/json';
+      init.body = stringifyJSON(body);
+    }
+    var resp = await fetch(this.url + path, init);
+    var text = await resp.text();
+    if (!resp.ok) throw new APIError(method, path, resp.status, text);
+    return text ? parseJSON(text) : null;
+  }
+
+  // --- Databases ---
+
+  async listDatabases() {
+    return this._do('GET', '/apps/data/api/databases');
+  }
+
+  async createDatabase(name) {
+    return this._do('POST', '/apps/data/api/databases', { name: name });
+  }
+
+  async getDatabase(dbId) {
+    return this._do('GET', '/apps/data/api/databases/' + esc(dbId));
+  }
+
+  async deleteDatabase(dbId) {
+    return this._do('DELETE', '/apps/data/api/databases/' + esc(dbId));
+  }
+
+  // --- Tables and rows ---
+
+  async listTables(dbId) {
+    return this._do('GET', '/apps/data/api/databases/' + esc(dbId) + '/tables');
+  }
+
+  async insertRow(dbId, tableId, values) {
+    return withSQLValues(await this._do('POST', '/apps/data/api/databases/' + esc(dbId) + '/tables/' + esc(tableId) + '/rows', { values: values }));
+  }
+
+  async updateRow(dbId, tableId, rowId, values) {
+    return this._do('PUT', '/apps/data/api/databases/' + esc(dbId) + '/tables/' + esc(tableId) + '/rows/' + esc(rowId), { values: values });
+  }
+
+  async deleteRow(dbId, tableId, rowId) {
+    return this._do('DELETE', '/apps/data/api/databases/' + esc(dbId) + '/tables/' + esc(tableId) + '/rows/' + esc(rowId));
+  }
+
+  async listRows(dbId, tableId, limit, offset) {
+    var rows = await this._do('GET', '/apps/data/api/databases/' + esc(dbId) + '/tables/' + esc(tableId) +
+      '/rows?limit=' + (limit === undefined ? 100 : limit) + '&offset=' + (offset || 0));
+    return (rows || []).map(withSQLValues);
+  }
+
+  async getRow(dbId, tableId, rowId) {
+    return withSQLValues(await this._do('GET', '/apps/data/api/databases/' + esc(dbId) + '/tables/' + esc(tableId) + '/rows/' + esc(rowId)));
+  }
+
+  // --- SQL ---
+
+  async sqlExec(dbId, sql) {
+    var args = Array.prototype.slice.call(arguments, 2);
+    return this._do('POST', '/apps/data/api/databases/' + esc(dbId) + '/exec', { sql: sql, args: args });
+  }
+
+  /** A read: {columns, types (each column's declared type), rows}. */
+  async sqlQuery(dbId, sql) {
+    var args = Array.prototype.slice.call(arguments, 2);
+    var result = await this._do('POST', '/apps/data/api/databases/' + esc(dbId) + '/query', { sql: sql, args: args });
+    if (result && Array.isArray(result.rows)) {
+      result.rows = result.rows.map(function(row) { return row.map(sqlValue); });
+    }
+    return result;
+  }
+
+  /**
+   * Apply statements ({sql, args}) as one atomic transaction. unlessExists
+   * ({sql, args}), a read-only query, makes it conditional: core runs it
+   * inside the replicated transaction and applies nothing when it returns a
+   * row, answering skipped: true.
+   */
+  async sqlTransaction(dbId, statements, unlessExists) {
+    var body = { statements: statements };
+    if (unlessExists) body.unless_exists = unlessExists;
+    return this._do('POST', '/apps/data/api/databases/' + esc(dbId) + '/exec', body);
+  }
+
+  // --- Search ---
+
+  async searchFts(query, limit, databaseId) {
+    var path = '/apps/data/api/search?q=' + esc(query) + '&limit=' + (limit === undefined ? 100 : limit);
+    if (databaseId) path += '&database_id=' + esc(databaseId);
+    return this._do('GET', path);
+  }
+
+  // --- Vault ---
+
+  async vaultListCredentials() {
+    var result = await this._do('GET', '/apps/vault/api/credentials');
+    return (result && result.credentials) || [];
+  }
+
+  /** Credential publicId's metadata, never its secrets. */
+  async vaultGetCredential(publicId) {
+    return this._do('GET', '/apps/vault/api/credentials/' + esc(publicId));
+  }
+
+  async vaultGetSecrets(publicId) {
+    return this._do('GET', '/apps/vault/api/credentials/' + esc(publicId) + '/secrets');
+  }
+
+  async vaultCreateCredential(name, opts) {
+    opts = opts || {};
+    return this._do('POST', '/apps/vault/api/credentials', {
+      name: name, url: opts.url || '', keychain_sync: !!opts.keychainSync, data: opts.data || {},
+    });
+  }
+
+  async vaultUpdateCredential(publicId, name, opts) {
+    opts = opts || {};
+    return this._do('PUT', '/apps/vault/api/credentials/' + esc(publicId), {
+      name: name, url: opts.url || '', keychain_sync: !!opts.keychainSync, data: opts.data || {},
+    });
+  }
+
+  /** Replace credential publicId's secret data, keeping its name and address. */
+  async vaultUpdateSecrets(publicId, data) {
+    return this._do('PUT', '/apps/vault/api/credentials/' + esc(publicId) + '/secrets', { data: data });
+  }
+
+  async vaultDeleteCredential(publicId) {
+    return this._do('DELETE', '/apps/vault/api/credentials/' + esc(publicId));
+  }
+
+  /** Give credential publicId a new public ID and return it; its secrets are unchanged. */
+  async vaultRegenerateId(publicId) {
+    var result = await this._do('POST', '/apps/vault/api/credentials/' + esc(publicId) + '/regenerate-id');
+    return (result && result.public_id) || '';
+  }
+
+  async vaultListMembers(publicId) {
+    var result = await this._do('GET', '/apps/vault/api/credentials/' + esc(publicId) + '/members');
+    return (result && result.members) || [];
+  }
+
+  async vaultAddMember(publicId, opts) {
+    opts = opts || {};
+    return this._do('POST', '/apps/vault/api/credentials/' + esc(publicId) + '/members', {
+      user_id: opts.userId || '', group_id: opts.groupId || '', permission: opts.permission || 'read',
+    });
+  }
+
+  async vaultRemoveMember(publicId, opts) {
+    opts = opts || {};
+    return this._do('DELETE', '/apps/vault/api/credentials/' + esc(publicId) + '/members', {
+      user_id: opts.userId || '', group_id: opts.groupId || '',
+    });
+  }
+
+  // --- Time series ---
+
+  /**
+   * The points of metric from opts.from to opts.to (Dates; core's default:
+   * the last hour), one series per tag set: each {metric, tags, points:
+   * [{timestamp, value}]}. opts.tags keeps the series that carry every one
+   * of them; a tag value holds no comma.
+   */
+  async queryMetrics(metric, opts) {
+    opts = opts || {};
+    var q = new URLSearchParams({ metric: metric });
+    if (opts.from) q.set('from', opts.from.toISOString());
+    if (opts.to) q.set('to', opts.to.toISOString());
+    if (opts.tags && Object.keys(opts.tags).length) {
+      q.set('tags', Object.keys(opts.tags).map(function(k) { return k + ':' + opts.tags[k]; }).join(','));
+    }
+    return (await this._do('GET', '/apps/tsdb/api/query?' + q.toString())) || [];
+  }
+}
+
+module.exports = { DataClient, APIError };
