@@ -1,7 +1,7 @@
 {
   "name": "@localitas/pubsub",
   "version": "0.1.0",
-  "description": "Browser WebSocket client for Localitas DurablePubSub",
+  "description": "Browser client for Localitas: DurablePubSub over WebSocket, and the data API, vault and time-series queries",
   "main": "src/index.js",
   "license": "MIT",
   "files": [
@@ -12,7 +12,7 @@
     "build": "esbuild src/index.js --bundle --minify --outfile=dist/localitas-pubsub.min.js --format=iife --global-name=LocalitasPubSub",
     "prepack": "npm run build",
     "test:unit": "npm run build && node --test test/client.test.js",
-    "test": "npm run test:unit && node test/pubsub.test.js"
+    "test": "npm run test:unit && node test/pubsub.test.js && node --test test/data.test.js"
   },
   "devDependencies": {
     "esbuild": "^0.28.2",

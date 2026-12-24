@@ -1,6 +1,6 @@
 # @localitas/pubsub
 
-Browser WebSocket client for Localitas DurablePubSub. Zero dependencies.
+Browser client for Localitas: DurablePubSub over WebSocket (`PubSubWS`), and the data API, vault and time-series queries over fetch (`DataClient`). Zero dependencies.
 
 ## Usage
 
@@ -57,6 +57,32 @@ Browser WebSocket client for Localitas DurablePubSub. Zero dependencies.
 
 `publish` and `ack` need write scope; the server answers an `error` event otherwise.
 
+## DataClient
+
+The data API, vault and time-series calls of the Go, Python and Node SDKs, by the same names. In a page served by Localitas the calls go to the page's own origin and the session cookie signs them in; outside a page pass `url` and send the `Authorization: Bearer` header with `fetch` (as `test/data.test.js` does). There is no `token` option; passing one throws.
+
+```html
+<script src="localitas-pubsub.min.js"></script>
+<script>
+  var data = new LocalitasPubSub.DataClient();
+  data.createDatabase('notes').then(async function(db) {
+    await data.sqlExec(db.id, 'CREATE TABLE IF NOT EXISTS note (body TEXT)');
+    await data.sqlExec(db.id, 'INSERT INTO note (body) VALUES (?)', 'hello');
+    var result = await data.sqlQuery(db.id, 'SELECT body FROM note');
+    console.log(result.rows);
+  });
+</script>
+```
+
+- Databases: `listDatabases()`, `createDatabase(name)`, `getDatabase(id)`, `deleteDatabase(id)`.
+- Tables and rows: `listTables(dbId)`, `listRows(dbId, tableId, limit, offset)`, `getRow`, `insertRow(dbId, tableId, values)`, `updateRow(dbId, tableId, rowId, values)`, `deleteRow`.
+- SQL: `sqlExec(dbId, sql, ...args)`, `sqlQuery(dbId, sql, ...args)` (`{ columns, types, rows }`), `sqlTransaction(dbId, statements, unlessExists)` (`skipped: true` when the condition held).
+- Search: `searchFts(query, limit, databaseId)`.
+- Vault: `vaultListCredentials()`, `vaultGetCredential(id)`, `vaultGetSecrets(id)`, `vaultCreateCredential(name, { url, keychainSync, data })`, `vaultUpdateCredential(id, name, {...})`, `vaultUpdateSecrets(id, data)`, `vaultDeleteCredential(id)`, `vaultRegenerateId(id)`, `vaultListMembers(id)`, `vaultAddMember(id, { userId | groupId, permission })`, `vaultRemoveMember(id, { userId | groupId })`.
+- Time series: `queryMetrics(metric, { from, to, tags })`, one series per tag set, each `{ metric, tags, points: [{ timestamp, value }] }`.
+
+A value of SQL or of a row is as JavaScript holds it: a Number, a string, `null`, a `Uint8Array` (a BLOB), and a BigInt for an integer beyond 2^53 where the browser has `JSON.rawJSON` and `JSON.parse`'s source text. A call core refuses rejects with `APIError` (`statusCode`, `body`).
+
 ## Features
 
 - **Reconnect when core is ready** — a dropped socket waits on core's readiness long poll (`GET /api/system/ready?phase=ready&timeout=25s`, answered at the transition) and reconnects then; only while core is not listening at all does it dial again, after a backoff from 100 ms to 5 s
@@ -90,7 +116,7 @@ There is no `token` option; passing one throws.
 
 ```bash
 npm run test:unit   # builds, then tests the package and the client against a local WebSocket server
-npm test            # the unit tests, then the integration tests against the integration cluster (port 9090)
+npm test            # the unit tests, then the integration tests against the integration cluster (core's make test-localitas-js names its nodes)
 ```
 
 ## License

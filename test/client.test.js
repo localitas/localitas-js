@@ -27,11 +27,12 @@ test('the package main exports PubSubWS', () => {
   assert.strictEqual(typeof require(ROOT).PubSubWS, 'function');
 });
 
-test('the build writes the browser bundle, exposing LocalitasPubSub.PubSubWS', () => {
+test('the build writes the browser bundle, exposing LocalitasPubSub.PubSubWS and DataClient', () => {
   assert.ok(fs.existsSync(BUNDLE), BUNDLE + ' was not built');
   const page = { window: {} };
   vm.runInNewContext(fs.readFileSync(BUNDLE, 'utf8'), page);
   assert.strictEqual(typeof page.LocalitasPubSub.PubSubWS, 'function');
+  assert.strictEqual(typeof page.LocalitasPubSub.DataClient, 'function');
 });
 
 test('the packed package carries the main file and the browser bundle', () => {
