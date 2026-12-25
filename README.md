@@ -76,7 +76,8 @@ The data API, vault and time-series calls of the Go, Python and Node SDKs, by th
 
 - Databases: `listDatabases()`, `createDatabase(name)`, `getDatabase(id)`, `deleteDatabase(id)`.
 - Tables and rows: `listTables(dbId)`, `listRows(dbId, tableId, limit, offset)`, `getRow`, `insertRow(dbId, tableId, values)`, `updateRow(dbId, tableId, rowId, values)`, `deleteRow`.
-- SQL: `sqlExec(dbId, sql, ...args)`, `sqlQuery(dbId, sql, ...args)` (`{ columns, types, rows }`), `sqlTransaction(dbId, statements, unlessExists)` (`skipped: true` when the condition held).
+- Migrations: `listMigrations(dbId)`, `applyMigration(dbId, version, description, upSql, downSql)`, `rollbackDatabaseMigration(dbId, migrationId)`.
+- SQL: `sqlExec(dbId, sql, ...args)`, `sqlQuery(dbId, sql, ...args)` (`{ columns, types, rows }`), `sqlQueryWith(dbId, { maxStaleness: '5s' }, sql, ...args)` (a read that may be stale by at most that), `sqlTransaction(dbId, statements, unlessExists)` (`skipped: true` when the condition held).
 - Search: `searchFts(query, limit, databaseId)`.
 - Vault: `vaultListCredentials()`, `vaultGetCredential(id)`, `vaultGetSecrets(id)`, `vaultCreateCredential(name, { url, keychainSync, data })`, `vaultUpdateCredential(id, name, {...})`, `vaultUpdateSecrets(id, data)`, `vaultDeleteCredential(id)`, `vaultRegenerateId(id)`, `vaultListMembers(id)`, `vaultAddMember(id, { userId | groupId, permission })`, `vaultRemoveMember(id, { userId | groupId })`.
 - Files: `copyNode(id, { parentId, name, replace })`, `quota()`, `userQuota(userId)`, `setUserQuota(userId, bytes | 0 | null)` (admin).

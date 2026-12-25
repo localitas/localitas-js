@@ -150,6 +150,27 @@ class DataClient {
     return this._do('DELETE', '/apps/data/api/databases/' + esc(dbId));
   }
 
+  // --- Migrations ---
+
+  async listMigrations(dbId) {
+    return this._do('GET', '/apps/data/api/databases/' + esc(dbId) + '/migrations');
+  }
+
+  async applyMigration(dbId, version, description, upSql, downSql) {
+    return this._do('POST', '/apps/data/api/databases/' + esc(dbId) + '/migrations', {
+      version: version, description: description, up_sql: upSql, down_sql: downSql || '',
+    });
+  }
+
+  /**
+   * Run migration migrationId's down SQL in one replicated transaction and
+   * record it rolled back; one already rolled back answers its record, one
+   * with no down SQL is a 409.
+   */
+  async rollbackDatabaseMigration(dbId, migrationId) {
+    return this._do('POST', '/apps/data/api/databases/' + esc(dbId) + '/migrations/' + esc(migrationId) + '/rollback');
+  }
+
   // --- Tables and rows ---
 
   async listTables(dbId) {
@@ -189,6 +210,23 @@ class DataClient {
   async sqlQuery(dbId, sql) {
     var args = Array.prototype.slice.call(arguments, 2);
     var result = await this._do('POST', '/apps/data/api/databases/' + esc(dbId) + '/query', { sql: sql, args: args });
+    if (result && Array.isArray(result.rows)) {
+      result.rows = result.rows.map(function(row) { return row.map(sqlValue); });
+    }
+    return result;
+  }
+
+  /**
+   * sqlQuery with options: opts.maxStaleness, a duration as Go writes one
+   * ('500ms', '5s', '1h'), lets the node reached answer from its own copy
+   * when that copy was confirmed current within it; past it the read is a
+   * 503 to try again. Without it, a linearizable read.
+   */
+  async sqlQueryWith(dbId, opts, sql) {
+    var args = Array.prototype.slice.call(arguments, 3);
+    var body = { sql: sql, args: args };
+    if (opts && opts.maxStaleness) body.max_staleness = opts.maxStaleness;
+    var result = await this._do('POST', '/apps/data/api/databases/' + esc(dbId) + '/query', body);
     if (result && Array.isArray(result.rows)) {
       result.rows = result.rows.map(function(row) { return row.map(sqlValue); });
     }

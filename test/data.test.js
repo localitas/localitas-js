@@ -160,3 +160,26 @@ describe('DataClient: files', () => {
     }
   });
 });
+
+describe('DataClient: migrations and staleness', () => {
+  const node1 = new DataClient({ url: NODE1_URL });
+  const node2 = new DataClient({ url: NODE2_URL });
+
+  it('rolls a migration back once through the other node, and reads within a staleness', async () => {
+    const db = await node1.createDatabase(unique('js_rollback'));
+    try {
+      const m = await node1.applyMigration(db.id, '20261224-000000-000', 'notes', 'CREATE TABLE IF NOT EXISTS notes (body TEXT)', 'DROP TABLE notes');
+      const back = await node2.rollbackDatabaseMigration(db.id, m.id);
+      assert.strictEqual(back.id, m.id);
+      assert.ok(back.rolled_back_at);
+      assert.deepStrictEqual((await node1.sqlQuery(db.id, "SELECT COUNT(*) FROM sqlite_master WHERE name = 'notes'")).rows, [[0]]);
+      assert.ok((await node2.listMigrations(db.id)).some((x) => x.id === m.id && x.rolled_back_at));
+
+      await node1.sqlExec(db.id, 'CREATE TABLE IF NOT EXISTS kv (k TEXT)');
+      await node1.sqlExec(db.id, 'INSERT INTO kv (k) VALUES (?)', 'a');
+      assert.deepStrictEqual((await node2.sqlQueryWith(db.id, { maxStaleness: '1h' }, 'SELECT k FROM kv')).rows, [['a']]);
+    } finally {
+      await node1.deleteDatabase(db.id);
+    }
+  });
+});
