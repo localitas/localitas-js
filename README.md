@@ -79,6 +79,7 @@ The data API, vault and time-series calls of the Go, Python and Node SDKs, by th
 - SQL: `sqlExec(dbId, sql, ...args)`, `sqlQuery(dbId, sql, ...args)` (`{ columns, types, rows }`), `sqlTransaction(dbId, statements, unlessExists)` (`skipped: true` when the condition held).
 - Search: `searchFts(query, limit, databaseId)`.
 - Vault: `vaultListCredentials()`, `vaultGetCredential(id)`, `vaultGetSecrets(id)`, `vaultCreateCredential(name, { url, keychainSync, data })`, `vaultUpdateCredential(id, name, {...})`, `vaultUpdateSecrets(id, data)`, `vaultDeleteCredential(id)`, `vaultRegenerateId(id)`, `vaultListMembers(id)`, `vaultAddMember(id, { userId | groupId, permission })`, `vaultRemoveMember(id, { userId | groupId })`.
+- Files: `copyNode(id, { parentId, name, replace })`, `quota()`, `userQuota(userId)`, `setUserQuota(userId, bytes | 0 | null)` (admin).
 - Time series: `queryMetrics(metric, { from, to, tags })`, one series per tag set, each `{ metric, tags, points: [{ timestamp, value }] }`.
 
 A value of SQL or of a row is as JavaScript holds it: a Number, a string, `null`, a `Uint8Array` (a BLOB), and a BigInt for an integer beyond 2^53 where the browser has `JSON.rawJSON` and `JSON.parse`'s source text. A call core refuses rejects with `APIError` (`statusCode`, `body`).
