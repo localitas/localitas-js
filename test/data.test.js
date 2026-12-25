@@ -120,3 +120,43 @@ describe('DataClient: queryMetrics', () => {
     assert.deepStrictEqual(await reader.queryMetrics(metric, { from: new Date(at.getTime() + MINUTE) }), []);
   });
 });
+
+describe('DataClient: files', () => {
+  const BOB_ID = '01KCN0000000000000000000B2';
+
+  async function upload(nodeURL, name, body) {
+    const q = new URLSearchParams({ name, parent_id: 'root' });
+    const resp = await fetch(nodeURL + '/apps/filesystem/api/nodes?' + q, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body });
+    assert.strictEqual(resp.status, 201);
+    return resp.json();
+  }
+
+  it('copies through one node a file written through the other', async () => {
+    const stamp = process.hrtime.bigint();
+    const src = await upload(NODE1_URL, 'sdk-js-copy-' + stamp + '.txt', 'the original bytes');
+    const other = await upload(NODE1_URL, 'sdk-js-other-' + stamp + '.txt', 'other bytes');
+    const node2 = new DataClient({ url: NODE2_URL });
+
+    const cp = await node2.copyNode(src.id, { parentId: 'root', name: 'sdk-js-copy-' + stamp + '-2.txt' });
+    assert.notStrictEqual(cp.id, src.id);
+    assert.deepStrictEqual([cp.size, cp.kind], [src.size, src.kind]);
+    assert.strictEqual(await (await fetch(NODE1_URL + '/apps/filesystem/api/nodes/' + cp.id + '/content')).text(), 'the original bytes');
+
+    await assert.rejects(node2.copyNode(src.id, { parentId: 'root', name: other.name }), (e) => e instanceof APIError && e.statusCode === 409);
+    assert.strictEqual((await node2.copyNode(src.id, { parentId: 'root', name: other.name, replace: true })).id, other.id);
+  });
+
+  it('reads the caller\'s quota, and an admin sets and reads another\'s', async () => {
+    const node1 = new DataClient({ url: NODE1_URL });
+    const node2 = new DataClient({ url: NODE2_URL });
+    const own = await node2.quota();
+    assert.strictEqual(typeof own.used_bytes, 'number');
+    try {
+      const set = await node1.setUserQuota(BOB_ID, 1 << 30);
+      assert.deepStrictEqual([set.quota_bytes, set.quota_set], [1 << 30, true]);
+      assert.deepStrictEqual(await node2.userQuota(BOB_ID), set);
+    } finally {
+      assert.strictEqual((await node1.setUserQuota(BOB_ID, null)).quota_set, false);
+    }
+  });
+});

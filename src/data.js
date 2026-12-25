@@ -279,6 +279,37 @@ class DataClient {
     });
   }
 
+  // --- Files ---
+
+  /**
+   * Copy node id, a folder with what is in it, into folder opts.parentId
+   * ('' or 'root' for the root) as opts.name: the new node, or with
+   * opts.replace the node whose content it replaced. The copy counts toward
+   * the quota (507 when it does not fit); a taken name without replace is a
+   * 409.
+   */
+  async copyNode(id, opts) {
+    opts = opts || {};
+    return this._do('POST', '/apps/filesystem/api/nodes/' + esc(id) + '/copy', {
+      parent_id: opts.parentId || '', name: opts.name || '', replace: !!opts.replace,
+    });
+  }
+
+  /** The caller's storage use and quota: {used_bytes, quota_bytes (0 unlimited), quota_set (false: the default)}. */
+  async quota() {
+    return this._do('GET', '/apps/filesystem/api/quota');
+  }
+
+  /** User userId's storage use and quota (admin). */
+  async userQuota(userId) {
+    return this._do('GET', '/apps/filesystem/api/users/' + esc(userId) + '/quota');
+  }
+
+  /** Set user userId's quota: bytes, 0 for unlimited, null for the default (admin). */
+  async setUserQuota(userId, quotaBytes) {
+    return this._do('PUT', '/apps/filesystem/api/users/' + esc(userId) + '/quota', { quota_bytes: quotaBytes === undefined ? null : quotaBytes });
+  }
+
   // --- Time series ---
 
   /**
