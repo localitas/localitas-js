@@ -676,6 +676,32 @@ class DataClient {
   async controlBackfill(backfillId, action) {
     return this._do('POST', '/apps/automation/api/backfills/' + esc(backfillId) + '/' + esc(action));
   }
+
+  // --- Automation approvals ---
+
+  /**
+   * Answer task's approval in the run: answer.chosen, the options chosen
+   * (one unless it is multiple), and answer.params, its form's values.
+   * Returns {run_id, task_id, try, output: {chosen, params, responded_by,
+   * responded_at, timedout, follow}}. Only a user it is assigned to, or the
+   * run's owner, may answer (core's 403); an answer it refuses is its 400;
+   * one already answered (the first answer wins) its 409.
+   */
+  async respondApproval(runId, task, answer) {
+    answer = answer || {};
+    if (!Array.isArray(answer.chosen) || answer.chosen.length === 0) {
+      throw new TypeError('respondApproval needs answer.chosen: the options you choose');
+    }
+    var body = { chosen: answer.chosen };
+    if (answer.params !== undefined) body.params = answer.params;
+    return this._do('POST', '/apps/automation/api/runs/' + esc(runId) + '/tasks/' + esc(task) + '/respond', body);
+  }
+
+  /** The approvals waiting for your answer, across automations, oldest first. */
+  async listPendingApprovals() {
+    var out = await this._do('GET', '/apps/automation/api/approvals');
+    return (out && out.approvals) || [];
+  }
 }
 
 module.exports = { DataClient, APIError };
