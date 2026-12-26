@@ -622,6 +622,44 @@ class DataClient {
   async rerunRun(runId, from) {
     return this._do('POST', '/apps/automation/api/runs/' + esc(runId) + '/rerun', { from: from || 'start' });
   }
+
+  // --- Automation backfills ---
+
+  /**
+   * Backfill a range of a periodic automation's schedule: every slot from
+   * `from` to `to` (RFC 3339, both included) with no run gets one.
+   * opts.reprocess 'failed' or 'completed' runs again the runs of the range
+   * that failed or ended; opts.maxActiveRuns bounds how many run at once
+   * (unset: core's 10; 0: no bound of its own); opts.reverse runs the newest
+   * slot first; opts.conf is some of the automation's params. Returns the
+   * backfill with its progress.
+   */
+  async createBackfill(automationId, from, to, opts) {
+    opts = opts || {};
+    var body = { from: from, to: to, reverse: !!opts.reverse };
+    if (opts.reprocess) body.reprocess = opts.reprocess;
+    if (opts.maxActiveRuns !== undefined) body.max_active_runs = opts.maxActiveRuns;
+    if (opts.conf !== undefined) body.conf = opts.conf;
+    return this._do('POST', '/apps/automation/api/automations/' + esc(automationId) + '/backfills', body);
+  }
+
+  /** The automation's newest backfills, each with its state and progress. */
+  async listBackfills(automationId) {
+    return (await this._do('GET', '/apps/automation/api/automations/' + esc(automationId) + '/backfills')) || [];
+  }
+
+  /** A backfill with its state and progress. */
+  async getBackfill(backfillId) {
+    return this._do('GET', '/apps/automation/api/backfills/' + esc(backfillId));
+  }
+
+  /**
+   * Cancel ('cancel'), pause ('pause') or unpause ('unpause') a backfill: a
+   * cancel ends its runs not started, those started finish.
+   */
+  async controlBackfill(backfillId, action) {
+    return this._do('POST', '/apps/automation/api/backfills/' + esc(backfillId) + '/' + esc(action));
+  }
 }
 
 module.exports = { DataClient, APIError };
