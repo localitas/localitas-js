@@ -1,0 +1,118 @@
+/**
+ * DataClient's automation run controls against the integration cluster,
+ * through both of its nodes: a run held mid-call marked failed, cleared,
+ * its task marked, rerun, listed. Run through core's make
+ * test-localitas-js, which names the cluster's nodes.
+ */
+
+const { describe, it, before, after } = require('node:test');
+const assert = require('node:assert');
+const http = require('node:http');
+const os = require('node:os');
+const { DataClient } = require('../src/index.js');
+
+const NODE1_URL = process.env.INTEG_NODE1_URL;
+const NODE2_URL = process.env.INTEG_NODE2_URL;
+if (!NODE1_URL || !NODE2_URL) {
+  throw new Error("INTEG_NODE1_URL and INTEG_NODE2_URL are not set: run the suite through core's make test-localitas-js");
+}
+const TOKEN = 'lt_integ_a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2';
+const pageFetch = global.fetch;
+global.fetch = (url, init) => pageFetch(url, { ...init, headers: { ...(init && init.headers), Authorization: 'Bearer ' + TOKEN } });
+
+function lanIP() {
+  for (const addrs of Object.values(os.networkInterfaces())) {
+    for (const a of addrs || []) {
+      if (a.family === 'IPv4' && !a.internal && !a.address.startsWith('169.254.')) return a.address;
+    }
+  }
+  throw new Error('no LAN address: core refuses a loopback URL');
+}
+
+function signal() {
+  const waiters = [];
+  let pending = 0;
+  return {
+    fire() { if (waiters.length) waiters.shift()(); else pending++; },
+    wait(what) {
+      if (pending > 0) { pending--; return Promise.resolve(); }
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('never: ' + what)), 120000);
+        waiters.push(() => { clearTimeout(timer); resolve(); });
+      });
+    },
+  };
+}
+
+function latest(run, task) {
+  return (run.steps || []).filter((s) => s.node_id === task).sort((a, b) => b.try_number - a.try_number)[0];
+}
+
+describe('DataClient: automation run controls', () => {
+  const node1 = new DataClient({ url: NODE1_URL });
+  const node2 = new DataClient({ url: NODE2_URL });
+  const calls = signal();
+  const gone = signal();
+  const holding = new Set();
+  let released = false;
+  let server;
+  let url;
+  let auto;
+
+  before(async () => {
+    server = http.createServer((req, res) => {
+      req.resume();
+      calls.fire();
+      const answer = () => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('{}'); };
+      if (released) return answer();
+      holding.add(answer);
+      res.on('close', () => { if (holding.delete(answer)) gone.fire(); });
+    });
+    await new Promise((resolve) => server.listen(0, lanIP(), resolve));
+    url = 'http://' + lanIP() + ':' + server.address().port;
+    const name = 'js_controls_' + process.hrtime.bigint();
+    const call = (path, ms) => ({ url: url + path, method: 'POST', max_retries: 0, timeout_ms: ms });
+    auto = await node1._do('POST', '/apps/automation/api/automations', {
+      name, description: 'js controls test', trigger_type: 'manual', trigger_config: {}, is_enabled: true,
+      dag_config: { dag_id: name, name, description: '', nodes: [
+        { node_id: 'work', node_type: 'http-api', execution_strategy: 'any_node', metadata: call('/work', 600000) },
+        { node_id: 'after', node_type: 'http-api', execution_strategy: 'any_node', dependencies: ['work'], metadata: call('/after', 30000) },
+      ] },
+    });
+  });
+  after(async () => {
+    await node1._do('DELETE', '/apps/automation/api/automations/' + auto.id);
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  it('marks a run failed, clears it, marks a task and reruns it', async () => {
+    const run = await node2._do('POST', '/apps/automation/api/automations/' + auto.id + '/trigger');
+    await calls.wait("work's call");
+    const marked = await node2.setRunState(run.id, 'failed', 'stuck');
+    assert.deepStrictEqual([marked.status, marked.try_number], ['failed', 1]);
+    assert.ok(marked.error.endsWith(': stuck'), marked.error);
+    await gone.wait('the held call given up');
+    const got = await node1.getRun(run.id);
+    assert.deepStrictEqual([latest(got, 'work').status, latest(got, 'after').status], ['failed', 'skipped']);
+    await assert.rejects(node1.setRunState(run.id, 'failed'), (e) => e.status === 409 || e.statusCode === 409);
+
+    released = true;
+    for (const answer of holding) { holding.delete(answer); answer(); }
+    const cleared = await node1.clearRun(run.id, { tasks: ['work'], downstream: true, reason: 'by hand' });
+    assert.deepStrictEqual(cleared.cleared, ['work', 'after']);
+    assert.strictEqual(cleared.run.try_number, 2);
+    await calls.wait('work again');
+    await calls.wait('after');
+
+    const done = await node2._do('GET', '/apps/automation/api/runs/' + run.id + '/wait?timeout=25s');
+    assert.ok(done.finished);
+    assert.deepStrictEqual([done.run.status, done.run.try_number], ['completed', 2]);
+    const failed = await node2.setTaskState(run.id, 'after', 'failed', { reason: 'bad output' });
+    assert.deepStrictEqual([failed.status, failed.try_number], ['failed', 2]);
+    const rerun = await node1.rerunRun(run.id, 'failed');
+    assert.strictEqual(rerun.try_number, 3);
+    const runs = await node2.listRuns(auto.id, { limit: 10 });
+    assert.deepStrictEqual(runs.map((r) => r.id), [run.id]);
+  });
+});
