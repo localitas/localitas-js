@@ -38,6 +38,15 @@ function esc(s) {
   return encodeURIComponent(String(s));
 }
 
+/**
+ * Whether an upload's request answered status is tried again: 409, a wrong
+ * offset or the upload still held by an earlier request that has not let go
+ * (a dropped PATCH), or core failing.
+ */
+function tusRetryable(status) {
+  return status === 409 || status >= 500;
+}
+
 function toBase64(bytes) {
   var s = '';
   for (var i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
@@ -387,8 +396,10 @@ class DataClient {
    * for the root) as name, as a resumable upload (tus 1.0,
    * /apps/filesystem/api/uploads): opts.chunkBytes (8 MiB) a request, and
    * after a part that failed (a dropped connection, a node restarting) from
-   * where core says the upload is, up to opts.retries (5) times a part.
-   * opts.onProgress(offset) hears each part land. Resolves to the file's
+   * where core says the upload is, up to opts.retries (5) times a part; a
+   * request answered 409 while an earlier request (a dropped part) still
+   * holds the upload is tried again the same way. A HEAD's 404 or 410 is
+   * the upload lost. opts.onProgress(offset) hears each part land. Resolves to the file's
    * node. opts.conflict is what a taken name does: 'fail' (the default, a
    * 409), 'rename' or 'replace'. Refusals reject with APIError: 413 past
    * core.apps.filesystem.upload.max_bytes, 507 past the quota or a full
@@ -422,6 +433,11 @@ class DataClient {
     if (at.indexOf(base + '/') !== 0) throw new Error('upload ' + name + ': core named the upload ' + JSON.stringify(at));
     var offset = 0;
     var failed = 0;
+    var retry = async function (method, status) {
+      failed += 1;
+      if (failed > retries) throw new APIError(method, at, status, 'the request kept failing (' + failed + ' times)');
+      await new Promise(function (resolve) { setTimeout(resolve, 500 * failed); });
+    };
     for (;;) {
       r = null;
       try {
@@ -437,18 +453,25 @@ class DataClient {
         if (offset >= blob.size) return this._do('GET', '/apps/filesystem/api/nodes/' + esc(r.headers.get('Localitas-Node-Id') || ''));
         continue;
       }
-      if (r && r.status !== 409 && r.status < 500) throw new APIError('PATCH', at, r.status, r.text);
-      failed += 1;
-      if (failed > retries) throw new APIError('PATCH', at, r ? r.status : 0, 'the part kept failing (' + failed + ' times)');
-      await new Promise(function (resolve) { setTimeout(resolve, 500 * failed); });
-      var head;
-      try {
-        head = await tus('HEAD', at, {});
-      } catch (networkError) {
-        continue;
+      if (r && !tusRetryable(r.status)) throw new APIError('PATCH', at, r.status, r.text);
+      await retry('PATCH', r ? r.status : 0);
+      // The next part goes from where core says the upload is, read again
+      // until core tells it.
+      for (;;) {
+        var head = null;
+        try {
+          head = await tus('HEAD', at, {});
+        } catch (networkError) {
+          head = null;
+        }
+        if (head && head.status === 200) {
+          offset = Number(head.headers.get('Upload-Offset'));
+          break;
+        }
+        if (head && (head.status === 404 || head.status === 410)) throw new APIError('HEAD', at, head.status, 'the upload is gone; start it again');
+        if (head && !tusRetryable(head.status)) throw new APIError('HEAD', at, head.status, head.text);
+        await retry('HEAD', head ? head.status : 0);
       }
-      if (head.status !== 200) throw new APIError('HEAD', at, head.status, 'the upload is gone; start it again');
-      offset = Number(head.headers.get('Upload-Offset'));
     }
   }
 
