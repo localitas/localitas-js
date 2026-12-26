@@ -209,3 +209,62 @@ describe('DataClient: a whole database out and in', () => {
     }
   });
 });
+
+describe('DataClient: resumable uploads', () => {
+  // A TCP proxy to a node that cuts the first connection sending it more
+  // than cutAfter bytes, as a dropped Wi-Fi cuts an upload mid-part.
+  function cuttingProxy(nodeURL, cutAfter) {
+    const net = require('net');
+    const target = new URL(nodeURL);
+    const state = { cuts: 0 };
+    const server = net.createServer((client) => {
+      const upstream = net.connect(Number(target.port), target.hostname);
+      let sent = 0;
+      client.on('data', (b) => {
+        sent += b.length;
+        if (sent > cutAfter && state.cuts === 0) {
+          state.cuts += 1;
+          upstream.write(b.subarray(0, b.length - (sent - cutAfter)));
+          client.destroy();
+          upstream.destroy();
+          return;
+        }
+        upstream.write(b);
+      });
+      upstream.on('data', (b) => client.write(b));
+      client.on('error', () => upstream.destroy());
+      upstream.on('error', () => client.destroy());
+      client.on('close', () => upstream.end());
+      upstream.on('close', () => client.end());
+    });
+    return new Promise((resolve) => server.listen(0, '127.0.0.1', () => {
+      state.url = 'http://127.0.0.1:' + server.address().port;
+      state.close = () => server.close();
+      resolve(state);
+    }));
+  }
+
+  it('goes on from where core is after a part is cut off, and lands whole', async () => {
+    const data = require('crypto').randomBytes(20 * 1024 * 1024);
+    const name = unique('sdk-js-upload') + '.bin';
+    const proxy = await cuttingProxy(NODE1_URL, 4 * 1024 * 1024);
+    after(() => proxy.close());
+    const seen = [];
+    const node = await new DataClient({ url: proxy.url }).uploadFile('root', name, new Blob([data]), { onProgress: (o) => seen.push(o) });
+    assert.strictEqual(proxy.cuts, 1);
+    assert.deepStrictEqual([node.name, node.size], [name, data.length]);
+    assert.strictEqual(seen[seen.length - 1], data.length);
+    const got = Buffer.from(await (await fetch(NODE2_URL + '/apps/filesystem/api/nodes/' + node.id + '/content')).arrayBuffer());
+    assert.ok(got.equals(data));
+  });
+
+  it('refuses a taken name unless renamed or replaced', async () => {
+    const name = unique('sdk-js-upload-taken') + '.txt';
+    const node2 = new DataClient({ url: NODE2_URL });
+    const first = await node2.uploadFile('root', name, new TextEncoder().encode('first'));
+    await assert.rejects(node2.uploadFile('root', name, new TextEncoder().encode('again')), (e) => e instanceof APIError && e.statusCode === 409);
+    assert.notStrictEqual((await node2.uploadFile('root', name, new TextEncoder().encode('again'), { conflict: 'rename' })).name, name);
+    assert.strictEqual((await node2.uploadFile('root', name, new TextEncoder().encode('replaced'), { conflict: 'replace' })).id, first.id);
+    assert.strictEqual(await (await fetch(NODE1_URL + '/apps/filesystem/api/nodes/' + first.id + '/content')).text(), 'replaced');
+  });
+});

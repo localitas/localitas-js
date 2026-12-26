@@ -382,6 +382,76 @@ class DataClient {
     });
   }
 
+  /**
+   * Upload file (a File or Blob, or its bytes) into folder parentId ('root'
+   * for the root) as name, as a resumable upload (tus 1.0,
+   * /apps/filesystem/api/uploads): opts.chunkBytes (8 MiB) a request, and
+   * after a part that failed (a dropped connection, a node restarting) from
+   * where core says the upload is, up to opts.retries (5) times a part.
+   * opts.onProgress(offset) hears each part land. Resolves to the file's
+   * node. opts.conflict is what a taken name does: 'fail' (the default, a
+   * 409), 'rename' or 'replace'. Refusals reject with APIError: 413 past
+   * core.apps.filesystem.upload.max_bytes, 507 past the quota or a full
+   * disk, 409 a taken name, 404 a folder the caller cannot see or an upload
+   * whose node is gone.
+   * @param {string} parentId
+   * @param {string} name
+   * @param {Blob|ArrayBuffer|Uint8Array} file
+   * @param {{conflict?: string, chunkBytes?: number, retries?: number, onProgress?: function(number)}} [opts]
+   * @returns {Promise<Object>}
+   */
+  async uploadFile(parentId, name, file, opts) {
+    opts = opts || {};
+    var blob = file instanceof Blob ? file : new Blob([file]);
+    var chunk = opts.chunkBytes || 8 * 1024 * 1024;
+    var retries = opts.retries || 5;
+    var b64 = function (v) { return btoa(String.fromCharCode.apply(null, new TextEncoder().encode(v))); };
+    var meta = ['parent_id ' + b64(parentId), 'name ' + b64(name)];
+    if (opts.conflict) meta.push('conflict ' + b64(opts.conflict));
+    var base = '/apps/filesystem/api/uploads';
+    var self = this;
+    var tus = async function (method, path, headers, body) {
+      var init = { method: method, headers: Object.assign({ 'Tus-Resumable': '1.0.0' }, headers), credentials: 'same-origin' };
+      if (body !== undefined) init.body = body;
+      var resp = await fetch(self.url + path, init);
+      return { status: resp.status, headers: resp.headers, text: await resp.text() };
+    };
+    var r = await tus('POST', base, { 'Upload-Length': String(blob.size), 'Upload-Metadata': meta.join(',') });
+    if (r.status !== 201) throw new APIError('POST', base, r.status, r.text);
+    var at = (r.headers.get('Location') || '').replace(/^https?:\/\/[^/]+/, '');
+    if (at.indexOf(base + '/') !== 0) throw new Error('upload ' + name + ': core named the upload ' + JSON.stringify(at));
+    var offset = 0;
+    var failed = 0;
+    for (;;) {
+      r = null;
+      try {
+        r = await tus('PATCH', at, { 'Content-Type': 'application/offset+octet-stream', 'Upload-Offset': String(offset) },
+          blob.slice(offset, Math.min(offset + chunk, blob.size)));
+      } catch (networkError) {
+        r = null;
+      }
+      if (r && r.status === 204) {
+        offset = Number(r.headers.get('Upload-Offset'));
+        failed = 0;
+        if (opts.onProgress) opts.onProgress(offset);
+        if (offset >= blob.size) return this._do('GET', '/apps/filesystem/api/nodes/' + esc(r.headers.get('Localitas-Node-Id') || ''));
+        continue;
+      }
+      if (r && r.status !== 409 && r.status < 500) throw new APIError('PATCH', at, r.status, r.text);
+      failed += 1;
+      if (failed > retries) throw new APIError('PATCH', at, r ? r.status : 0, 'the part kept failing (' + failed + ' times)');
+      await new Promise(function (resolve) { setTimeout(resolve, 500 * failed); });
+      var head;
+      try {
+        head = await tus('HEAD', at, {});
+      } catch (networkError) {
+        continue;
+      }
+      if (head.status !== 200) throw new APIError('HEAD', at, head.status, 'the upload is gone; start it again');
+      offset = Number(head.headers.get('Upload-Offset'));
+    }
+  }
+
   /** The caller's storage use and quota: {used_bytes, quota_bytes (0 unlimited), quota_set (false: the default)}. */
   async quota() {
     return this._do('GET', '/apps/filesystem/api/quota');
