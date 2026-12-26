@@ -75,6 +75,7 @@ The data API, vault and time-series calls of the Go, Python and Node SDKs, by th
 ```
 
 - Databases: `listDatabases()`, `createDatabase(name)`, `getDatabase(id)`, `deleteDatabase(id)`.
+- A whole database as a SQLite file: `exportDatabaseURL(id)` (for an `<a href download>`), `exportDatabase(id)` (a Blob), `importDatabase(name, file)` (a File, Blob or bytes; a new database).
 - Tables and rows: `listTables(dbId)`, `listRows(dbId, tableId, limit, offset)`, `getRow`, `insertRow(dbId, tableId, values)`, `updateRow(dbId, tableId, rowId, values)`, `deleteRow`.
 - Migrations: `listMigrations(dbId)`, `applyMigration(dbId, version, description, upSql, downSql)`, `rollbackDatabaseMigration(dbId, migrationId)`.
 - SQL: `sqlExec(dbId, sql, ...args)`, `sqlQuery(dbId, sql, ...args)` (`{ columns, types, rows }`), `sqlQueryWith(dbId, { maxStaleness: '5s' }, sql, ...args)` (a read that may be stale by at most that), `sqlTransaction(dbId, statements, unlessExists)` (`skipped: true` when the condition held).

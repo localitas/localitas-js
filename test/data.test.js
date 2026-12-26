@@ -183,3 +183,29 @@ describe('DataClient: migrations and staleness', () => {
     }
   });
 });
+
+describe('DataClient: a whole database out and in', () => {
+  const node1 = new DataClient({ url: NODE1_URL });
+  const node2 = new DataClient({ url: NODE2_URL });
+
+  it('exports through one node a file that imports through the other', async () => {
+    const db = await node1.createDatabase(unique('js_export'));
+    let imported;
+    try {
+      await node1.sqlExec(db.id, 'CREATE TABLE notes (body TEXT, photo BLOB)');
+      await node1.sqlExec(db.id, "INSERT INTO notes (rowid, body, photo) VALUES (3, 'three', x'00ff'), (8, 'eight', NULL)");
+      assert.strictEqual(node2.exportDatabaseURL(db.id), NODE2_URL + '/apps/data/api/databases/' + db.id + '/export');
+      const file = await node2.exportDatabase(db.id);
+      const head = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+      assert.strictEqual(Buffer.from(head).toString('latin1'), 'SQLite format 3\u0000');
+      imported = await node1.importDatabase(unique('js_imported'), file);
+      const read = await node2.sqlQuery(imported.id, 'SELECT rowid, body, photo FROM notes ORDER BY rowid');
+      assert.deepStrictEqual(read.rows, [[3, 'three', new Uint8Array([0, 255])], [8, 'eight', null]]);
+      await assert.rejects(node2.importDatabase('not_a_database', new Uint8Array([1, 2, 3])), (e) => e instanceof APIError && e.statusCode === 400);
+      await assert.rejects(node2.exportDatabase('db_01NOSUCHDATABASE00000000'), (e) => e instanceof APIError && e.statusCode === 404);
+    } finally {
+      if (imported) await node1.deleteDatabase(imported.id);
+      await node1.deleteDatabase(db.id);
+    }
+  });
+});
