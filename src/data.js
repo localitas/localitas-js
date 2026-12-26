@@ -635,6 +635,60 @@ class DataClient {
     return this._do('POST', '/apps/automation/api/runs/' + esc(runId) + '/rerun', { from: from || 'start' });
   }
 
+  // --- Automation assets ---
+
+  /** The caller's assets: data automations run on (Airflow's assets). */
+  async listAssets() {
+    var out = await this._do('GET', '/apps/automation/api/assets');
+    return (out && out.assets) || [];
+  }
+
+  /**
+   * Make an asset: opts.kind 'data' (the default), or 'file'/'folder' with
+   * opts.refId the managed file's or folder's ID; opts.uri says where the
+   * data is. A name the caller has is core's 409.
+   */
+  async createAsset(name, opts) {
+    opts = opts || {};
+    var body = { name: name };
+    if (opts.uri) body.uri = opts.uri;
+    if (opts.kind) body.kind = opts.kind;
+    if (opts.refId) body.ref_id = opts.refId;
+    return this._do('POST', '/apps/automation/api/assets', body);
+  }
+
+  /** The caller's asset with its producers and consumers. */
+  async getAsset(assetId) {
+    return this._do('GET', '/apps/automation/api/assets/' + esc(assetId));
+  }
+
+  /** Delete the asset and its events; one an automation names is core's 409. */
+  async deleteAsset(assetId) {
+    await this._do('DELETE', '/apps/automation/api/assets/' + esc(assetId));
+  }
+
+  /**
+   * Record an update of the asset with data (a JSON object), keyed by
+   * opts.idempotencyKey when given: the same key again returns the event it
+   * made, the key with other data is core's 409.
+   */
+  async emitAssetEvent(assetId, data, opts) {
+    opts = opts || {};
+    var headers = opts.idempotencyKey ? { 'Idempotency-Key': opts.idempotencyKey } : undefined;
+    return this._do('POST', '/apps/automation/api/assets/' + esc(assetId) + '/events', data == null ? {} : { data: data }, headers);
+  }
+
+  /** The asset's events, newest first; opts.before and opts.limit page them. */
+  async listAssetEvents(assetId, opts) {
+    opts = opts || {};
+    var q = new URLSearchParams();
+    if (opts.before > 0) q.set('before', String(opts.before));
+    if (opts.limit > 0) q.set('limit', String(opts.limit));
+    var query = q.toString();
+    var out = await this._do('GET', '/apps/automation/api/assets/' + esc(assetId) + '/events' + (query ? '?' + query : ''));
+    return (out && out.events) || [];
+  }
+
   /**
    * The automation's versions, newest first: {current, versions: [{id,
    * version, created_by, created_at, runs}]}. A run runs the version it was
