@@ -115,6 +115,33 @@ describe('DataClient: automation run controls', () => {
     const runs = await node2.listRuns(auto.id, { limit: 10 });
     assert.deepStrictEqual(runs.map((r) => r.id), [run.id]);
   });
+
+  it('lists the versions an edit makes and clears a run onto the latest', async () => {
+    const [run] = await node2.listRuns(auto.id, { limit: 1 });
+    let done = await node1._do('GET', '/apps/automation/api/runs/' + run.id + '/wait?timeout=25s');
+    while (!done.finished) done = await node1._do('GET', '/apps/automation/api/runs/' + run.id + '/wait?timeout=25s');
+    const v1 = (await node2.listVersions(auto.id)).versions[0];
+    const stored = await node1._do('GET', '/apps/automation/api/automations/' + auto.id);
+    stored.dag_config.description = 'edited by the js test';
+    stored.dag_config.nodes[1].metadata.timeout_ms = 20000;
+    const edited = await node1._do('PUT', '/apps/automation/api/automations/' + auto.id, {
+      name: stored.name, description: stored.description, dag_config: stored.dag_config, trigger_config: stored.trigger_config, is_enabled: true,
+    });
+    assert.strictEqual(edited.version, v1.version + 1);
+    const listing = await node2.listVersions(auto.id);
+    assert.strictEqual(listing.current, edited.version);
+    assert.deepStrictEqual(listing.versions.map((v) => v.version), [edited.version, v1.version]);
+    assert.strictEqual((await node2.getVersion(auto.id, v1.version)).dag_config.nodes[1].metadata.timeout_ms, 30000);
+    assert.strictEqual((await node1.getRun(run.id)).version, v1.version);
+
+    const cleared = await node2.clearRun(run.id, { tasks: ['after'], runOnLatest: true, reason: 'take the edit' });
+    assert.deepStrictEqual(cleared.cleared, ['after']);
+    assert.strictEqual(cleared.run.version_id, edited.version_id);
+    done = await node1._do('GET', '/apps/automation/api/runs/' + run.id + '/wait?timeout=25s');
+    while (!done.finished) done = await node1._do('GET', '/apps/automation/api/runs/' + run.id + '/wait?timeout=25s');
+    assert.strictEqual(done.run.status, 'completed');
+    assert.strictEqual((await node1.getRun(run.id)).version, edited.version);
+  });
 });
 
 describe('DataClient: triggerAutomation with params', () => {
