@@ -382,6 +382,28 @@ class DataClient {
     });
   }
 
+  /**
+   * Share every item of itemIds with opts.userId or opts.groupId (one of
+   * them) at level ('read', 'write' or 'admin'), all or nothing: one the
+   * caller may not manage refuses them all (403, naming it), as do the
+   * grantee's own item or one in the trash (400). opts.notify (true) tells
+   * the people a share is newly made with. Resolves to how many were shared.
+   */
+  async shareItems(itemIds, level, opts) {
+    opts = opts || {};
+    var body = { item_ids: itemIds, level: level, notify: opts.notify !== false };
+    if (opts.userId) body.user_id = opts.userId;
+    if (opts.groupId) body.group_id = opts.groupId;
+    var out = await this._do('POST', '/apps/filesystem/api/shares', body);
+    return (out && out.shared) || 0;
+  }
+
+  /** The ID of every user in group groupId, those of the groups it holds too, however deep. */
+  async groupMemberIds(groupId) {
+    var out = await this._do('GET', '/api/groups/' + esc(groupId) + '/members');
+    return (out && out.user_ids) || [];
+  }
+
   /** The caller's storage use and quota: {used_bytes, quota_bytes (0 unlimited), quota_set (false: the default)}. */
   async quota() {
     return this._do('GET', '/apps/filesystem/api/quota');
