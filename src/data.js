@@ -545,6 +545,63 @@ class DataClient {
     }
     return (await this._do('GET', '/apps/tsdb/api/query?' + q.toString())) || [];
   }
+
+  // --- Automation runs ---
+
+  /** A run, with every try of its tasks (steps). */
+  async getRun(runId) {
+    return this._do('GET', '/apps/automation/api/runs/' + esc(runId));
+  }
+
+  /** The automation's newest runs; opts.limit and opts.offset page them. */
+  async listRuns(automationId, opts) {
+    opts = opts || {};
+    var q = new URLSearchParams();
+    if (opts.limit > 0) q.set('limit', String(opts.limit));
+    if (opts.offset > 0) q.set('offset', String(opts.offset));
+    var query = q.toString();
+    var out = await this._do('GET', '/apps/automation/api/automations/' + esc(automationId) + '/runs' + (query ? '?' + query : ''));
+    return (out && out.runs) || [];
+  }
+
+  /**
+   * End a run still going as state ('failed', to cancel it, or 'success'):
+   * a running task ends in it, a task waiting to start is skipped; the
+   * timeline records who and why. A finished run is core's 409.
+   */
+  async setRunState(runId, state, reason) {
+    return this._do('POST', '/apps/automation/api/runs/' + esc(runId) + '/state', { state: state, reason: reason || '' });
+  }
+
+  /**
+   * Mark task of the run 'success', 'failed' or 'skipped'; opts.downstream
+   * and opts.upstream mark the tasks after or before it too.
+   */
+  async setTaskState(runId, task, state, opts) {
+    opts = opts || {};
+    return this._do('POST', '/apps/automation/api/runs/' + esc(runId) + '/tasks/' + esc(task) + '/state',
+      { state: state, downstream: !!opts.downstream, upstream: !!opts.upstream, reason: opts.reason || '' });
+  }
+
+  /**
+   * Give each task selected its next try: opts.tasks (every task when
+   * empty), with opts.downstream / opts.upstream, opts.onlyFailed, and with
+   * opts.past / opts.future the automation's other runs (within RFC 3339
+   * opts.start and opts.end). Returns {run, cleared, other_runs, truncated}.
+   */
+  async clearRun(runId, opts) {
+    opts = opts || {};
+    var body = { tasks: opts.tasks || [], downstream: !!opts.downstream, upstream: !!opts.upstream, only_failed: !!opts.onlyFailed,
+      past: !!opts.past, future: !!opts.future, reason: opts.reason || '' };
+    if (opts.start) body.start = opts.start;
+    if (opts.end) body.end = opts.end;
+    return this._do('POST', '/apps/automation/api/runs/' + esc(runId) + '/clear', body);
+  }
+
+  /** Run a finished run again as its next try, from 'start' or 'failed'. */
+  async rerunRun(runId, from) {
+    return this._do('POST', '/apps/automation/api/runs/' + esc(runId) + '/rerun', { from: from || 'start' });
+  }
 }
 
 module.exports = { DataClient, APIError };

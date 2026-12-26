@@ -12,7 +12,7 @@
     "build": "esbuild src/index.js --bundle --minify --outfile=dist/localitas-pubsub.min.js --format=iife --global-name=LocalitasPubSub",
     "prepack": "npm run build",
     "test:unit": "npm run build && node --test test/client.test.js test/upload_retry.test.js",
-    "test": "npm run test:unit && node test/pubsub.test.js && node --test test/data.test.js"
+    "test": "npm run test:unit && node test/pubsub.test.js && node --test test/data.test.js test/automation.test.js"
   },
   "devDependencies": {
     "esbuild": "^0.28.2",
