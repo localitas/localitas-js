@@ -150,6 +150,55 @@ class DataClient {
     return this._do('DELETE', '/apps/data/api/databases/' + esc(dbId));
   }
 
+  /**
+   * The URL a page links to for database dbId as a SQLite file: an
+   * <a href download> of it saves the file without holding it in memory.
+   * @param {string} dbId
+   * @returns {string}
+   */
+  exportDatabaseURL(dbId) {
+    return this.url + '/apps/data/api/databases/' + esc(dbId) + '/export';
+  }
+
+  /**
+   * Database dbId, whole, as a SQLite file (a Blob): one point in time, the
+   * person's tables without Localitas's own, which any sqlite3 opens. A
+   * system database is refused (403), as is an export the node has no room
+   * to copy (507).
+   * @param {string} dbId
+   * @returns {Promise<Blob>}
+   */
+  async exportDatabase(dbId) {
+    var path = '/apps/data/api/databases/' + esc(dbId) + '/export';
+    var resp = await fetch(this.url + path, { method: 'GET', headers: {}, credentials: 'same-origin' });
+    if (!resp.ok) throw new APIError('GET', path, resp.status, await resp.text());
+    return resp.blob();
+  }
+
+  /**
+   * Make a new database named name ('' for the server's default) from a
+   * SQLite file: a File or Blob from an <input type=file>, or its bytes.
+   * Nothing is kept unless all of it is. A file that is not SQLite, is in
+   * WAL mode, damaged, a node's own copy or holds virtual tables is refused
+   * (400); one past core.apps.data.import_max_bytes is 413; no room on the
+   * node is 507.
+   * @param {string} name
+   * @param {Blob|ArrayBuffer|Uint8Array} file
+   * @returns {Promise<Object>} the new database
+   */
+  async importDatabase(name, file) {
+    var path = '/apps/data/api/databases/import' + (name ? '?name=' + encodeURIComponent(name) : '');
+    var resp = await fetch(this.url + path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/vnd.sqlite3' },
+      credentials: 'same-origin',
+      body: file,
+    });
+    var text = await resp.text();
+    if (!resp.ok) throw new APIError('POST', path, resp.status, text);
+    return parseJSON(text);
+  }
+
   // --- Migrations ---
 
   async listMigrations(dbId) {
