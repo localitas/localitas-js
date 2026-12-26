@@ -129,8 +129,8 @@ class DataClient {
     this.url = (opts.url || '').replace(/\/+$/, '');
   }
 
-  async _do(method, path, body) {
-    var init = { method: method, headers: {}, credentials: 'same-origin' };
+  async _do(method, path, body, headers) {
+    var init = { method: method, headers: Object.assign({}, headers || {}), credentials: 'same-origin' };
     if (body !== undefined) {
       init.headers['Content-Type'] = 'application/json';
       init.body = stringifyJSON(body);
@@ -547,6 +547,26 @@ class DataClient {
   }
 
   // --- Automation runs ---
+
+  /**
+   * Run an automation now and return the run. opts.conf sets some of its
+   * params (an object); core checks it against them (APIError 400 naming
+   * what is wrong) and the run stores the params with their defaults under
+   * it, as its event_data. opts.idempotencyKey names the run: the same
+   * trigger sent again makes no second run and returns the run the key
+   * made; the key with another conf is APIError 409.
+   */
+  async triggerAutomation(automationId, opts) {
+    opts = opts || {};
+    var body;
+    if (opts.conf !== undefined || opts.triggerInfo) {
+      body = {};
+      if (opts.triggerInfo) body.trigger_info = opts.triggerInfo;
+      if (opts.conf !== undefined) body.conf = opts.conf;
+    }
+    var headers = opts.idempotencyKey ? { 'Idempotency-Key': opts.idempotencyKey } : undefined;
+    return this._do('POST', '/apps/automation/api/automations/' + esc(automationId) + '/trigger', body, headers);
+  }
 
   /** A run, with every try of its tasks (steps). */
   async getRun(runId) {

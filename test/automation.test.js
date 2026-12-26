@@ -143,3 +143,53 @@ describe('DataClient: automation run controls', () => {
     assert.strictEqual((await node1.getRun(run.id)).version, edited.version);
   });
 });
+
+describe('DataClient: triggerAutomation with params', () => {
+  const node1 = new DataClient({ url: NODE1_URL });
+  const node2 = new DataClient({ url: NODE2_URL });
+  const bodies = [];
+  let server;
+  let auto;
+  let name;
+
+  before(async () => {
+    server = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => { body += c; });
+      req.on('end', () => {
+        bodies.push(JSON.parse(body));
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('{"ok":true}');
+      });
+    });
+    await new Promise((resolve) => server.listen(0, lanIP(), resolve));
+    const url = 'http://' + lanIP() + ':' + server.address().port;
+    name = 'js_params_' + process.hrtime.bigint();
+    auto = await node1._do('POST', '/apps/automation/api/automations', {
+      name, description: 'js params test', trigger_type: 'manual', trigger_config: {}, is_enabled: true,
+      dag_config: { dag_id: name, name, description: '',
+        params: { city: { type: 'string', default: 'Paris' }, days: { type: 'integer', default: 7, minimum: 1, maximum: 30 } },
+        nodes: [{ node_id: 'forecast', node_type: 'http-api', execution_strategy: 'any_node',
+          metadata: { url: url + '/forecast', method: 'POST', max_retries: 0, timeout_ms: 30000,
+            body: { city: '{{params.city}}', days: '{{params.days}}', by: '{{run.triggered_by}}' } } }] },
+    });
+  });
+  after(async () => {
+    await node1._do('DELETE', '/apps/automation/api/automations/' + auto.id);
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  it('makes one run for a key sent through both nodes, its task given the params', async () => {
+    const run = await node1.triggerAutomation(auto.id, { conf: { city: 'Lyon' }, idempotencyKey: name });
+    assert.deepStrictEqual(run.event_data, { city: 'Lyon', days: 7 });
+    const again = await node2.triggerAutomation(auto.id, { conf: { city: 'Lyon' }, idempotencyKey: name });
+    assert.strictEqual(again.id, run.id);
+    await assert.rejects(node2.triggerAutomation(auto.id, { conf: { city: 'Nice' }, idempotencyKey: name }), (e) => e.status === 409 || e.statusCode === 409);
+    await assert.rejects(node1.triggerAutomation(auto.id, { conf: { days: 99 } }), (e) => (e.status === 400 || e.statusCode === 400) && /over maximum 30/.test(e.message));
+    const done = await node2._do('GET', '/apps/automation/api/runs/' + run.id + '/wait?timeout=25s');
+    assert.ok(done.finished);
+    assert.strictEqual(done.run.status, 'completed');
+    assert.deepStrictEqual(bodies, [{ city: 'Lyon', days: '7', by: 'manual' }]);
+  });
+});
