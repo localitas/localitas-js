@@ -38,6 +38,12 @@ function esc(s) {
   return encodeURIComponent(String(s));
 }
 
+// mapIndex is a mapped task instance's index: an integer from 0.
+function mapIndex(i) {
+  if (!Number.isInteger(i) || i < 0) throw new RangeError('mapIndex must be an instance\'s index from 0, got ' + JSON.stringify(i));
+  return i;
+}
+
 /**
  * Whether an upload's request answered status is tried again: 409, a wrong
  * offset or the upload still held by an earlier request that has not let go
@@ -595,12 +601,14 @@ class DataClient {
 
   /**
    * Mark task of the run 'success', 'failed' or 'skipped'; opts.downstream
-   * and opts.upstream mark the tasks after or before it too.
+   * and opts.upstream mark the tasks after or before it too; opts.mapIndex
+   * marks the one instance of a mapped task, else every instance.
    */
   async setTaskState(runId, task, state, opts) {
     opts = opts || {};
-    return this._do('POST', '/apps/automation/api/runs/' + esc(runId) + '/tasks/' + esc(task) + '/state',
-      { state: state, downstream: !!opts.downstream, upstream: !!opts.upstream, reason: opts.reason || '' });
+    var body = { state: state, downstream: !!opts.downstream, upstream: !!opts.upstream, reason: opts.reason || '' };
+    if (opts.mapIndex !== undefined && opts.mapIndex !== null) body.map_index = mapIndex(opts.mapIndex);
+    return this._do('POST', '/apps/automation/api/runs/' + esc(runId) + '/tasks/' + esc(task) + '/state', body);
   }
 
   /**
@@ -617,6 +625,8 @@ class DataClient {
       past: !!opts.past, future: !!opts.future, reason: opts.reason || '', run_on_latest: !!opts.runOnLatest };
     if (opts.start) body.start = opts.start;
     if (opts.end) body.end = opts.end;
+    // opts.mapIndex: one instance of the one mapped task in opts.tasks.
+    if (opts.mapIndex !== undefined && opts.mapIndex !== null) body.map_index = mapIndex(opts.mapIndex);
     return this._do('POST', '/apps/automation/api/runs/' + esc(runId) + '/clear', body);
   }
 
