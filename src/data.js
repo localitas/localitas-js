@@ -587,12 +587,14 @@ class DataClient {
    * Give each task selected its next try: opts.tasks (every task when
    * empty), with opts.downstream / opts.upstream, opts.onlyFailed, and with
    * opts.past / opts.future the automation's other runs (within RFC 3339
-   * opts.start and opts.end). Returns {run, cleared, other_runs, truncated}.
+   * opts.start and opts.end). A cleared run keeps the version it ran;
+   * opts.runOnLatest moves it onto the automation's current version.
+   * Returns {run, cleared, other_runs, truncated}.
    */
   async clearRun(runId, opts) {
     opts = opts || {};
     var body = { tasks: opts.tasks || [], downstream: !!opts.downstream, upstream: !!opts.upstream, only_failed: !!opts.onlyFailed,
-      past: !!opts.past, future: !!opts.future, reason: opts.reason || '' };
+      past: !!opts.past, future: !!opts.future, reason: opts.reason || '', run_on_latest: !!opts.runOnLatest };
     if (opts.start) body.start = opts.start;
     if (opts.end) body.end = opts.end;
     return this._do('POST', '/apps/automation/api/runs/' + esc(runId) + '/clear', body);
@@ -601,6 +603,20 @@ class DataClient {
   /** Run a finished run again as its next try, from 'start' or 'failed'. */
   async rerunRun(runId, from) {
     return this._do('POST', '/apps/automation/api/runs/' + esc(runId) + '/rerun', { from: from || 'start' });
+  }
+
+  /**
+   * The automation's versions, newest first: {current, versions: [{id,
+   * version, created_by, created_at, runs}]}. A run runs the version it was
+   * created on for its whole life.
+   */
+  async listVersions(automationId) {
+    return this._do('GET', '/apps/automation/api/automations/' + esc(automationId) + '/versions');
+  }
+
+  /** One version with its dag_config and trigger_config: the code its runs ran. */
+  async getVersion(automationId, version) {
+    return this._do('GET', '/apps/automation/api/automations/' + esc(automationId) + '/versions/' + Number(version));
   }
 }
 
