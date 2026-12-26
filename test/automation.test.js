@@ -193,3 +193,70 @@ describe('DataClient: triggerAutomation with params', () => {
     assert.deepStrictEqual(bodies, [{ city: 'Lyon', days: '7', by: 'manual' }]);
   });
 });
+
+describe('DataClient: automation backfills', () => {
+  const node1 = new DataClient({ url: NODE1_URL });
+  const node2 = new DataClient({ url: NODE2_URL });
+  const calls = signal();
+  const holding = new Set();
+  let released = false;
+  let server;
+  let auto;
+
+  // ended waits on core's run wait (a long poll answered at the end's commit).
+  async function ended(runId) {
+    for (;;) {
+      const ans = await node2._do('GET', '/apps/automation/api/runs/' + runId + '/wait?timeout=25s');
+      if (ans.finished) return ans.run;
+    }
+  }
+
+  before(async () => {
+    server = http.createServer((req, res) => {
+      req.resume();
+      calls.fire();
+      const answer = () => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('{}'); };
+      if (released) return answer();
+      holding.add(answer);
+      res.on('close', () => holding.delete(answer));
+    });
+    await new Promise((resolve) => server.listen(0, lanIP(), resolve));
+    const name = 'js_backfill_' + process.hrtime.bigint();
+    auto = await node1._do('POST', '/apps/automation/api/automations', {
+      name, description: 'js backfill test', trigger_type: 'periodic', is_enabled: true,
+      trigger_config: { periodic: { schedule: '0 * * * *', timezone: 'UTC' } },
+      dag_config: { dag_id: name, name, description: '', nodes: [
+        { node_id: 'work', node_type: 'http-api', execution_strategy: 'any_node',
+          metadata: { url: 'http://' + lanIP() + ':' + server.address().port + '/work', method: 'POST', max_retries: 0, timeout_ms: 600000 } },
+      ] },
+    });
+  });
+  after(async () => {
+    released = true;
+    for (const answer of holding) { holding.delete(answer); answer(); }
+    await node1._do('DELETE', '/apps/automation/api/automations/' + auto.id);
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  it('backfills a range one at a time, reads it through the other node, and cancels the rest', async () => {
+    const hour = new Date();
+    hour.setUTCMinutes(0, 0, 0);
+    const ago = (n) => new Date(hour.getTime() - n * 3600000).toISOString().replace('.000Z', 'Z');
+    const b = await node1.createBackfill(auto.id, ago(4), ago(1), { maxActiveRuns: 1 });
+    assert.deepStrictEqual([b.state, b.progress.slots, b.max_active_runs], ['running', 4, 1]);
+    await calls.wait("the first run's call");
+    assert.deepStrictEqual((await node2.listBackfills(auto.id)).map((x) => x.id), [b.id]);
+    assert.strictEqual((await node2.controlBackfill(b.id, 'pause')).state, 'paused');
+    assert.strictEqual((await node2.controlBackfill(b.id, 'unpause')).state, 'running');
+    const cancelled = await node2.controlBackfill(b.id, 'cancel');
+    assert.deepStrictEqual([cancelled.state, cancelled.progress.failed], ['cancelled', 3]);
+    released = true;
+    for (const answer of holding) { holding.delete(answer); answer(); }
+    const runs = (await node2.listRuns(auto.id, { limit: 50 })).filter((r) => r.triggered_by === 'backfill');
+    const ends = [];
+    for (const r of runs) ends.push((await ended(r.id)).status);
+    assert.deepStrictEqual(ends.sort(), ['completed', 'failed', 'failed', 'failed']);
+    assert.strictEqual((await node1.getBackfill(b.id)).progress.completed, 1);
+  });
+});
