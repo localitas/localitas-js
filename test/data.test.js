@@ -268,3 +268,25 @@ describe('DataClient: resumable uploads', () => {
     assert.strictEqual(await (await fetch(NODE1_URL + '/apps/filesystem/api/nodes/' + first.id + '/content')).text(), 'replaced');
   });
 });
+
+describe('DataClient: sharing several items', () => {
+  const BOB_ID = '01KCN0000000000000000000B2';
+  it('shares items together, and lists a nested group whole', async () => {
+    const node1 = new DataClient({ url: NODE1_URL });
+    const node2 = new DataClient({ url: NODE2_URL });
+    const upload = async (name) => {
+      const q = new URLSearchParams({ name, parent_id: 'root' });
+      const resp = await fetch(NODE1_URL + '/apps/filesystem/api/nodes?' + q, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: name });
+      assert.strictEqual(resp.status, 201);
+      return resp.json();
+    };
+    const a = await upload(unique('sdk-js-share-a') + '.txt');
+    const b = await upload(unique('sdk-js-share-b') + '.txt');
+    assert.strictEqual(await node2.shareItems([a.id, b.id], 'read', { userId: BOB_ID }), 2);
+    await assert.rejects(node2.shareItems([a.id, 'no-such-item'], 'read', { userId: BOB_ID }), (e) => e instanceof APIError && e.statusCode === 404);
+    const link = await node1.addToMyFiles(a.id, { name: unique('sdk-js-own-link') });
+    assert.deepStrictEqual([link.kind, link.link_target_id, link.target_kind], ['link', a.id, 'file']);
+    const ids = await node1.groupMemberIds('01KCN0000000000000000000V5');
+    assert.deepStrictEqual(ids.sort(), ['01KCN0000000000000000000A1', '01KCN0000000000000000000B2', '01KCN0000000000000000000C3']);
+  });
+});
