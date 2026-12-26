@@ -225,6 +225,8 @@ describe('DataClient: sharing several items', () => {
     const b = await upload(unique('sdk-js-share-b') + '.txt');
     assert.strictEqual(await node2.shareItems([a.id, b.id], 'read', { userId: BOB_ID }), 2);
     await assert.rejects(node2.shareItems([a.id, 'no-such-item'], 'read', { userId: BOB_ID }), (e) => e instanceof APIError && e.statusCode === 404);
+    const link = await node1.addToMyFiles(a.id, { name: unique('sdk-js-own-link') });
+    assert.deepStrictEqual([link.kind, link.link_target_id, link.target_kind], ['link', a.id, 'file']);
     const ids = await node1.groupMemberIds('01KCN0000000000000000000V5');
     assert.deepStrictEqual(ids.sort(), ['01KCN0000000000000000000A1', '01KCN0000000000000000000B2', '01KCN0000000000000000000C3']);
   });

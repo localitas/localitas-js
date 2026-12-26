@@ -398,6 +398,21 @@ class DataClient {
     return (out && out.shared) || 0;
   }
 
+  /**
+   * Add item itemId, a file or folder shared with the caller, to their own
+   * files: a link in folder opts.parentId ('root'), named opts.name (the
+   * item's own name when none), named apart where the name is taken. The
+   * link grants nothing: it leads only as far as the share does, and is not
+   * listed once the share ends. Resolves to the link.
+   */
+  async addToMyFiles(itemId, opts) {
+    opts = opts || {};
+    var name = opts.name || (await this._do('GET', '/apps/filesystem/api/nodes/' + esc(itemId))).name;
+    return this._do('POST', '/apps/filesystem/api/nodes', {
+      kind: 'link', parent_id: opts.parentId || 'root', name: name, target_id: itemId, conflict: 'rename',
+    });
+  }
+
   /** The ID of every user in group groupId, those of the groups it holds too, however deep. */
   async groupMemberIds(groupId) {
     var out = await this._do('GET', '/api/groups/' + esc(groupId) + '/members');
