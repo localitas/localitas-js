@@ -741,6 +741,40 @@ class DataClient {
     return this._do('POST', '/apps/automation/api/backfills/' + esc(backfillId) + '/' + esc(action));
   }
 
+  // --- Automation sharing ---
+
+  /**
+   * Share the automation with userId at level: 'read' sees it, its
+   * versions and its runs; 'write' also runs, edits, clears and backfills
+   * it; 'admin' also shares and deletes it (its owner is admin). A run of a
+   * shared automation acts as its owner, whoever starts it. Returns
+   * {automation_id, owner_id, shares}. Takes admin on the automation.
+   */
+  async shareAutomation(automationId, userId, level) {
+    level = level || 'read';
+    if (['read', 'write', 'admin'].indexOf(level) < 0) {
+      throw new TypeError("a share's level is read, write or admin, not " + JSON.stringify(level));
+    }
+    if (!userId) throw new TypeError('a share names the person it is for');
+    return this._do('POST', '/apps/automation/api/automations/' + esc(automationId) + '/shares', { user_id: userId, level: level });
+  }
+
+  /** Stop sharing the automation with userId; none is no error. */
+  async unshareAutomation(automationId, userId) {
+    await this._do('DELETE', '/apps/automation/api/automations/' + esc(automationId) + '/shares/' + esc(userId));
+  }
+
+  /** The automation's owner_id and its shares (user_id, level, email, name, created_by, created_at). */
+  async listShares(automationId) {
+    return this._do('GET', '/apps/automation/api/automations/' + esc(automationId) + '/shares');
+  }
+
+  /** The automations other people shared with you, each with your level on it (access). */
+  async listSharedAutomations() {
+    var r = await this._do('GET', '/apps/automation/api/automations?source=shared');
+    return (r && r.automations) || [];
+  }
+
   // --- Automation approvals ---
 
   /**
