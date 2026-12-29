@@ -759,14 +759,52 @@ class DataClient {
     return this._do('POST', '/apps/automation/api/automations/' + esc(automationId) + '/shares', { user_id: userId, level: level });
   }
 
+  /**
+   * Share the automation with the group groupId at level: everyone in it,
+   * however deep, for as long as they are in it. A person's own grant and
+   * their groups' add up (the strongest is theirs). Returns the grants, as
+   * shareAutomation does.
+   */
+  async shareAutomationWithGroup(automationId, groupId, level) {
+    level = level || 'read';
+    if (['read', 'write', 'admin'].indexOf(level) < 0) {
+      throw new TypeError("a share's level is read, write or admin, not " + JSON.stringify(level));
+    }
+    if (!groupId) throw new TypeError('a group share names the group it is for');
+    return this._do('POST', '/apps/automation/api/automations/' + esc(automationId) + '/shares', { group_id: groupId, level: level });
+  }
+
   /** Stop sharing the automation with userId; none is no error. */
   async unshareAutomation(automationId, userId) {
     await this._do('DELETE', '/apps/automation/api/automations/' + esc(automationId) + '/shares/' + esc(userId));
   }
 
-  /** The automation's owner_id and its shares (user_id, level, email, name, created_by, created_at). */
+  /** Stop sharing the automation with the group groupId; none is no error. */
+  async unshareAutomationGroup(automationId, groupId) {
+    await this._do('DELETE', '/apps/automation/api/automations/' + esc(automationId) + '/shares/groups/' + esc(groupId));
+  }
+
+  /**
+   * The automation's owner_id and its shares: each a person's (user_id,
+   * email) or a group's (group_id), with its level, name, created_by and
+   * created_at.
+   */
   async listShares(automationId) {
     return this._do('GET', '/apps/automation/api/automations/' + esc(automationId) + '/shares');
+  }
+
+  /**
+   * Hand the automation to userId, who owns it from then on: its runs act
+   * as them, its grants stay, its webhook is turned off, and its previous
+   * owner keeps no access unless a grant gives it. Returns {automation_id,
+   * owner_id, previous_owner_id}. Only its owner transfers it, or an admin
+   * of the cluster when its owner is gone (core's 403); refused are a
+   * person who makes no automations or could not save it (400), and a
+   * transfer while a run or backfill goes or onto a name they have (409).
+   */
+  async transferAutomation(automationId, userId) {
+    if (!userId) throw new TypeError('a transfer names the person it goes to');
+    return this._do('POST', '/apps/automation/api/automations/' + esc(automationId) + '/transfer', { user_id: userId });
   }
 
   /** The automations other people shared with you, each with your level on it (access). */
