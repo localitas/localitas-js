@@ -533,6 +533,21 @@ class DataClient {
     return this._do('PUT', '/apps/filesystem/api/users/' + esc(userId) + '/quota', { quota_bytes: quotaBytes === undefined ? null : quotaBytes });
   }
 
+  /**
+   * Disable user userId (admin): they sign in through no door and their
+   * automations do not run until enableUser; core's 409 for yourself, the
+   * last enabled admin, no such person or one disabled already. Returns
+   * {id, email, name, disabled_at}.
+   */
+  async disableUser(userId) {
+    return this._do('POST', '/api/users/' + esc(userId) + '/disable');
+  }
+
+  /** Enable user userId again (admin); core's 409 for one not disabled. */
+  async enableUser(userId) {
+    return this._do('POST', '/api/users/' + esc(userId) + '/enable');
+  }
+
   // --- Time series ---
 
   /**

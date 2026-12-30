@@ -67,6 +67,13 @@ describe('DataClient: an admin controls a person\'s automation', () => {
     assert.deepStrictEqual(page.entries.map((e) => e.action), ['automation.view']);
     const mine = await as(BOB, () => node1.listAudit({ resourceId: auto.id }, true));
     assert.strictEqual(mine.entries.length, 1);
-    await as(BOB, () => assert.rejects(node1.listAudit({}), (err) => err.statusCode === 403 || err.status === 403));
+    await as(BOB, () => assert.rejects(node1.listAudit({}), (err) => err.statusCode === 403));
+  });
+
+  // Disabling a person end to end is the Go SDK's suite, which runs alone.
+  it('refuses a disable by a non-admin, of oneself and of no one', async () => {
+    await as(BOB, () => assert.rejects(node1.disableUser('01KCN0000000000000000000A1'), (err) => err.statusCode === 403));
+    await assert.rejects(node2.disableUser('01KCN0000000000000000000A1'), (err) => err.statusCode === 409);
+    await assert.rejects(node2.enableUser(BOB_ID), (err) => err.statusCode === 409);
   });
 });
