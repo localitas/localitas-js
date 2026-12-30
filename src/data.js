@@ -38,6 +38,11 @@ function esc(s) {
   return encodeURIComponent(String(s));
 }
 
+/** Where the caller's variables are, or the cluster's. */
+function variablesPath(cluster) {
+  return cluster ? '/apps/automation/api/cluster-variables' : '/apps/automation/api/variables';
+}
+
 // mapIndex is a mapped task instance's index: an integer from 0.
 function mapIndex(i) {
   if (!Number.isInteger(i) || i < 0) throw new RangeError('mapIndex must be an instance\'s index from 0, got ' + JSON.stringify(i));
@@ -635,6 +640,39 @@ class DataClient {
     return this._do('POST', '/apps/automation/api/runs/' + esc(runId) + '/rerun', { from: from || 'start' });
   }
 
+  // --- Automation variables ---
+
+  /**
+   * The caller's variables and the cluster's: { variables, cluster }. A
+   * task's settings read one as {{var.<name>}}: its automation's owner's,
+   * else the cluster's of that name, when each try starts.
+   */
+  async listVariables() {
+    return this._do('GET', '/apps/automation/api/variables');
+  }
+
+  /**
+   * Make a variable of the caller's, or with opts.cluster the cluster's
+   * (admins); opts.description says what it is. A name they have is core's
+   * 409; a name that names a secret its 400: secrets go in the vault.
+   */
+  async setVariable(name, value, opts) {
+    opts = opts || {};
+    return this._do('POST', variablesPath(opts.cluster), { name: name, value: value, description: opts.description || '' });
+  }
+
+  /** Rename a variable or change its value or description. */
+  async updateVariable(variableId, name, value, opts) {
+    opts = opts || {};
+    return this._do('PUT', variablesPath(opts.cluster) + '/' + esc(variableId), { name: name, value: value, description: opts.description || '' });
+  }
+
+  /** Delete a variable of the caller's, or with opts.cluster the cluster's. */
+  async deleteVariable(variableId, opts) {
+    opts = opts || {};
+    await this._do('DELETE', variablesPath(opts.cluster) + '/' + esc(variableId));
+  }
+
   // --- Automation assets ---
 
   /** The caller's assets: data automations run on (Airflow's assets). */
@@ -721,6 +759,21 @@ class DataClient {
     if (opts.maxActiveRuns !== undefined) body.max_active_runs = opts.maxActiveRuns;
     if (opts.conf !== undefined) body.conf = opts.conf;
     return this._do('POST', '/apps/automation/api/automations/' + esc(automationId) + '/backfills', body);
+  }
+
+  /**
+   * What createBackfill with these arguments would do, making nothing
+   * (Airflow's backfill dry run): { slots: [{ logical_time, node, action:
+   * 'create' | 'reprocess', run_id }], total, skipped }, in the order its
+   * runs would be made.
+   */
+  async dryRunBackfill(automationId, from, to, opts) {
+    opts = opts || {};
+    var body = { from: from, to: to, reverse: !!opts.reverse };
+    if (opts.reprocess) body.reprocess = opts.reprocess;
+    if (opts.maxActiveRuns !== undefined) body.max_active_runs = opts.maxActiveRuns;
+    if (opts.conf !== undefined) body.conf = opts.conf;
+    return this._do('POST', '/apps/automation/api/automations/' + esc(automationId) + '/backfills/dry_run', body);
   }
 
   /** The automation's newest backfills, each with its state and progress. */

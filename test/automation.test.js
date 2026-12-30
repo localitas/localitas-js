@@ -190,7 +190,65 @@ describe('DataClient: triggerAutomation with params', () => {
     const done = await node2._do('GET', '/apps/automation/api/runs/' + run.id + '/wait?timeout=25s');
     assert.ok(done.finished);
     assert.strictEqual(done.run.status, 'completed');
-    assert.deepStrictEqual(bodies, [{ city: 'Lyon', days: '7', by: 'manual' }]);
+    assert.deepStrictEqual(bodies, [{ city: 'Lyon', days: 7, by: 'manual' }]);
+  });
+});
+
+describe('DataClient: automation variables', () => {
+  const node1 = new DataClient({ url: NODE1_URL });
+  const node2 = new DataClient({ url: NODE2_URL });
+  const bodies = [];
+  let server;
+  let auto;
+  let name;
+  let cluster;
+
+  before(async () => {
+    server = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => { body += c; });
+      req.on('end', () => {
+        bodies.push(JSON.parse(body));
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('{"ok":true}');
+      });
+    });
+    await new Promise((resolve) => server.listen(0, lanIP(), resolve));
+    name = 'js_city_' + process.hrtime.bigint();
+    auto = await node1._do('POST', '/apps/automation/api/automations', {
+      name, description: 'js variables test', trigger_type: 'manual', trigger_config: {}, is_enabled: true,
+      dag_config: { dag_id: name, name, description: '',
+        nodes: [{ node_id: 'call', node_type: 'http-api', execution_strategy: 'any_node',
+          metadata: { url: 'http://' + lanIP() + ':' + server.address().port + '/call', method: 'POST', max_retries: 0, timeout_ms: 30000,
+            body: { city: '{{var.' + name + '}}' } } }] },
+    });
+  });
+  after(async () => {
+    await node1._do('DELETE', '/apps/automation/api/automations/' + auto.id);
+    if (cluster) await node1.deleteVariable(cluster.id, { cluster: true });
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  it('a task reads the owner\'s variable over the cluster\'s, each change at its next run', async () => {
+    cluster = await node1.setVariable(name, 'Paris', { cluster: true });
+    const mine = await node1.setVariable(name, 'Lyon', { description: 'where' });
+    const listed = await node2.listVariables();
+    assert.ok(listed.variables.some((v) => v.name === name && v.value === 'Lyon'));
+    assert.ok(listed.cluster.some((v) => v.name === name && v.value === 'Paris'));
+    await assert.rejects(node2.setVariable(name, 'x'), (e) => e.status === 409 || e.statusCode === 409);
+    const runOnce = async (want) => {
+      const run = await node2.triggerAutomation(auto.id, {});
+      const done = await node1._do('GET', '/apps/automation/api/runs/' + run.id + '/wait?timeout=25s');
+      assert.ok(done.finished);
+      assert.strictEqual(done.run.status, 'completed');
+      assert.deepStrictEqual(bodies[bodies.length - 1], want);
+    };
+    await runOnce({ city: 'Lyon' });
+    await node2.updateVariable(mine.id, name, 'Nice');
+    await runOnce({ city: 'Nice' });
+    await node2.deleteVariable(mine.id);
+    await runOnce({ city: 'Paris' });
   });
 });
 
@@ -243,6 +301,9 @@ describe('DataClient: automation backfills', () => {
     const hour = new Date();
     hour.setUTCMinutes(0, 0, 0);
     const ago = (n) => new Date(hour.getTime() - n * 3600000).toISOString().replace('.000Z', 'Z');
+    const plan = await node2.dryRunBackfill(auto.id, ago(4), ago(1), { maxActiveRuns: 1 });
+    assert.deepStrictEqual([plan.total, plan.skipped, plan.slots[0].action], [4, 0, 'create']);
+    assert.deepStrictEqual(await node1.listBackfills(auto.id), []);
     const b = await node1.createBackfill(auto.id, ago(4), ago(1), { maxActiveRuns: 1 });
     assert.deepStrictEqual([b.state, b.progress.slots, b.max_active_runs], ['running', 4, 1]);
     await calls.wait("the first run's call");
