@@ -74,5 +74,31 @@ describe('DataClient: automation sharing', () => {
     await node1.unshareAutomation(auto.id, BOB_ID);
     assert.strictEqual(await sharedLevel(), null);
     await assert.rejects(node1.shareAutomation(auto.id, BOB_ID, 'owner'), /read, write or admin/);
+    await assert.rejects(node1.shareAutomationWithGroup(auto.id, '', 'read'), /names the group/);
+    await assert.rejects(node1.shareAutomationWithGroup(auto.id, 'no-such-group', 'read'), (err) => err.statusCode === 400);
+  });
+
+  it('handed to bob through one node, his through the other', async () => {
+    const name = 'js_handed_' + Date.now();
+    const res = await pageFetch(NODE1_URL + '/apps/automation/api/automations', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + ALICE },
+      body: JSON.stringify({ name, trigger_type: 'manual', trigger_config: {}, is_enabled: true,
+        dag_config: { dag_id: name, name, nodes: [{ node_id: 'call', node_type: 'http-api', execution_strategy: 'any_node',
+          metadata: { url: '/apps/automation/api/scheduler', method: 'GET', max_retries: 0, timeout_ms: 30000 } }] } }),
+    });
+    assert.strictEqual(res.status, 201);
+    const handed = await res.json();
+    try {
+      await assert.rejects(node1.transferAutomation(handed.id, ''), /names the person/);
+      const moved = await node1.transferAutomation(handed.id, BOB_ID);
+      assert.strictEqual(moved.owner_id, BOB_ID);
+      const run = await as(BOB, () => node2.triggerAutomation(handed.id));
+      assert.strictEqual(run.owner_id, BOB_ID);
+      await assert.rejects(node2.triggerAutomation(handed.id), (err) => err.statusCode === 403);
+      await assert.rejects(node2.transferAutomation(handed.id, BOB_ID), (err) => err.statusCode === 403);
+    } finally {
+      await pageFetch(NODE1_URL + '/apps/automation/api/automations/' + handed.id, { method: 'DELETE', headers: { Authorization: 'Bearer ' + BOB } });
+    }
   });
 });
