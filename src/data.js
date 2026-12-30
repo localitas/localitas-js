@@ -797,8 +797,9 @@ class DataClient {
    * Hand the automation to userId, who owns it from then on: its runs act
    * as them, its grants stay, its webhook is turned off, and its previous
    * owner keeps no access unless a grant gives it. Returns {automation_id,
-   * owner_id, previous_owner_id}. Only its owner transfers it, or an admin
-   * of the cluster when its owner is gone (core's 403); refused are a
+   * owner_id, previous_owner_id}. Its owner transfers it, or an admin of
+   * the cluster (recorded in the audit log, its owner told); anyone else is
+   * refused (core's 403). Refused too are a
    * person who makes no automations or could not save it (400), and a
    * transfer while a run or backfill goes or onto a name they have (409).
    */
@@ -811,6 +812,33 @@ class DataClient {
   async listSharedAutomations() {
     var r = await this._do('GET', '/apps/automation/api/automations?source=shared');
     return (r && r.automations) || [];
+  }
+
+  /**
+   * Other people's automations you may read, each with its owner (id, name,
+   * email, state: active, disabled or gone): every person's for an admin of
+   * the cluster, what is shared with anyone else. awayOnly keeps those
+   * whose owner is disabled or gone.
+   */
+  async listEveryonesAutomations(awayOnly) {
+    var r = await this._do('GET', '/apps/automation/api/automations?source=everyone' + (awayOnly ? '&owner=away' : ''));
+    return (r && r.automations) || [];
+  }
+
+  /**
+   * The cluster's audit log, newest first: {entries, next}. filter narrows
+   * it (actorId, ownerId, app, resourceType, resourceId, action, since,
+   * before, limit); mine lists what was done to your things and to you
+   * instead of the whole log, which is admins' only (core's 403).
+   */
+  async listAudit(filter, mine) {
+    filter = filter || {};
+    var names = { actorId: 'actor_id', ownerId: 'owner_id', app: 'app', resourceType: 'resource_type', resourceId: 'resource_id', action: 'action', since: 'since', before: 'before', limit: 'limit' };
+    var q = [];
+    Object.keys(names).forEach(function (k) {
+      if (filter[k]) q.push(names[k] + '=' + esc(filter[k]));
+    });
+    return this._do('GET', '/api/audit' + (mine ? '/mine' : '') + (q.length ? '?' + q.join('&') : ''));
   }
 
   // --- Automation approvals ---

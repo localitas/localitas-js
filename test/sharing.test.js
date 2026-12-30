@@ -95,8 +95,11 @@ describe('DataClient: automation sharing', () => {
       assert.strictEqual(moved.owner_id, BOB_ID);
       const run = await as(BOB, () => node2.triggerAutomation(handed.id));
       assert.strictEqual(run.owner_id, BOB_ID);
-      await assert.rejects(node2.triggerAutomation(handed.id), (err) => err.statusCode === 403);
-      await assert.rejects(node2.transferAutomation(handed.id, BOB_ID), (err) => err.statusCode === 403);
+      // Alice keeps nothing as its owner; an admin of the cluster, she may
+      // still start it (recorded, bob told), and it runs as bob.
+      const admins = await node2.triggerAutomation(handed.id);
+      assert.strictEqual(admins.owner_id, BOB_ID);
+      await assert.rejects(node2.transferAutomation(handed.id, BOB_ID), (err) => err.statusCode === 400);
     } finally {
       await pageFetch(NODE1_URL + '/apps/automation/api/automations/' + handed.id, { method: 'DELETE', headers: { Authorization: 'Bearer ' + BOB } });
     }
