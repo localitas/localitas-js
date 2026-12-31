@@ -132,6 +132,13 @@ async function waitReady(url, signal) {
   }
 }
 
+/**
+ * The close code of a socket core closed because the session or token it was
+ * opened with has ended (signed out, revoked, its person disabled): sign in
+ * again rather than connect again.
+ */
+var CLOSE_SIGNED_OUT = 4401;
+
 class PubSubWS {
   /**
    * Create a new DurablePubSub client.
@@ -189,7 +196,13 @@ class PubSubWS {
       }
     };
 
-    this._ws.onclose = () => {
+    this._ws.onclose = (event) => {
+      if (event && event.code === CLOSE_SIGNED_OUT) {
+        // The session or token it was opened with has ended: connecting
+        // again would be refused; the page signs in again.
+        this._intentionalClose = true;
+        this._emit('signed_out', { code: event.code, reason: event.reason || '' });
+      }
       this._emit('disconnected');
       if (this._intentionalClose) return;
       if (afterReady && !opened) {
@@ -334,7 +347,10 @@ class PubSubWS {
    * Register an event listener.
    *
    * Events: 'connected', 'disconnected', 'error', 'message', 'published',
-   *         'subscribed', 'unsubscribed', 'acked'
+   *         'subscribed', 'unsubscribed', 'acked', and 'signed_out'
+   *         ({code, reason}) when core closes the socket because the session
+   *         or token it was opened with has ended (CLOSE_SIGNED_OUT): the
+   *         client does not connect again.
    *
    * @param {string} event - Event name.
    * @param {Function} callback - Event handler.
@@ -426,7 +442,8 @@ class PubSubWS {
 // Export for both CommonJS and browser global
 if (typeof module !== 'undefined' && module.exports) {
   var data = require('./data.js');
-  module.exports = { PubSubWS, socketUrl, DataClient: data.DataClient, APIError: data.APIError };
+  module.exports = { PubSubWS, CLOSE_SIGNED_OUT, socketUrl, DataClient: data.DataClient, APIError: data.APIError };
 } else if (typeof window !== 'undefined') {
   window.PubSubWS = PubSubWS;
+  window.PubSubWS.CLOSE_SIGNED_OUT = CLOSE_SIGNED_OUT;
 }

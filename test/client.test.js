@@ -214,6 +214,29 @@ test('a socket core drops waits on core\'s readiness long poll before reconnecti
   }
 });
 
+// A socket core closes with 4401 was opened with a session or token that has
+// ended (signed out, revoked, its person disabled): the client tells its
+// 'signed_out' listeners and does not connect again, nor ask whether core is
+// ready to: the page signs in again. Red before: it reconnected.
+test('a socket core closes signed out is not reconnected', async () => {
+  const { PubSubWS, CLOSE_SIGNED_OUT } = require(ROOT);
+  const core = await startCore();
+  const pubsub = new PubSubWS({ url: core.url });
+  const signedOut = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('no signed_out event for a socket closed with 4401')), 5000);
+    pubsub.on('signed_out', (e) => { clearTimeout(timer); resolve(e); });
+  });
+  try {
+    assert.deepStrictEqual([await core.next(), await core.next()], ['handshake', 'connection']);
+    core.sockets[0].close(4401, 'signed out');
+    assert.deepStrictEqual(await signedOut, { code: CLOSE_SIGNED_OUT, reason: 'signed out' });
+    await assert.rejects(core.next(), /heard nothing/, 'the client asked to connect again after it was signed out');
+  } finally {
+    pubsub.disconnect();
+    core.close();
+  }
+});
+
 test('a socket core refuses while it is ready is not retried', async () => {
   const { PubSubWS } = require(ROOT);
   const core = await startCore({ refuse: true });
