@@ -138,10 +138,41 @@ class DataClient {
       throw new Error('DataClient: no page location to call core on; outside a browser pass url');
     }
     this.url = (opts.url || '').replace(/\/+$/, '');
+    this.idempotencyKey = '';
+  }
+
+  /**
+   * This client with its writes (every call but GET and HEAD) sent with key
+   * as their Idempotency-Key: core applies each at most once, answering the
+   * same write sent again with its first answer (Idempotent-Replayed: true),
+   * 409 while the first still runs and 422 for the key with another write.
+   * Use one key per write, and the same key for every attempt of it:
+   *
+   *   var keyed = data.withIdempotencyKey(crypto.randomUUID());
+   *   await keyed.sqlExec(db, 'INSERT INTO orders (id) VALUES (?)', 42);
+   *   // on a failure that may have applied, send it again through keyed
+   *
+   * Uploads resume by offset and carry none.
+   * @param {string} key
+   * @returns {DataClient}
+   */
+  withIdempotencyKey(key) {
+    var c = Object.assign(Object.create(Object.getPrototypeOf(this)), this);
+    c.idempotencyKey = key || '';
+    return c;
+  }
+
+  /** headers with this client's Idempotency-Key when method writes and
+   *  headers name none. */
+  _keyed(method, headers) {
+    var out = Object.assign({}, headers || {});
+    var named = Object.keys(out).some(function (k) { return k.toLowerCase() === 'idempotency-key'; });
+    if (this.idempotencyKey && method !== 'GET' && method !== 'HEAD' && !named) out['Idempotency-Key'] = this.idempotencyKey;
+    return out;
   }
 
   async _do(method, path, body, headers) {
-    var init = { method: method, headers: Object.assign({}, headers || {}), credentials: 'same-origin' };
+    var init = { method: method, headers: this._keyed(method, headers), credentials: 'same-origin' };
     if (body !== undefined) {
       init.headers['Content-Type'] = 'application/json';
       init.body = stringifyJSON(body);
@@ -210,7 +241,7 @@ class DataClient {
     var path = '/apps/data/api/databases/import' + (name ? '?name=' + encodeURIComponent(name) : '');
     var resp = await fetch(this.url + path, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/vnd.sqlite3' },
+      headers: this._keyed('POST', { 'Content-Type': 'application/vnd.sqlite3' }),
       credentials: 'same-origin',
       body: file,
     });
