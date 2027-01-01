@@ -58,6 +58,24 @@ describe('DataClient: databases, rows, SQL', () => {
     assert.deepStrictEqual((await node2.listRows(db.id, table.id)).map((r) => r.values.body), ['the quick brown fox']);
   });
 
+  it('applies a write sent again under its Idempotency-Key once, through either node', async () => {
+    await node1.sqlExec(db.id, 'CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY, v TEXT)');
+    const key = unique('order');
+    const first = await node1.withIdempotencyKey(key).sqlExec(db.id, 'INSERT INTO orders (v) VALUES (?)', 'a');
+    assert.strictEqual(first.rows_affected, 1);
+    for (const node of [node1, node2]) {
+      assert.deepStrictEqual(await node.withIdempotencyKey(key).sqlExec(db.id, 'INSERT INTO orders (v) VALUES (?)', 'a'), first);
+    }
+    assert.deepStrictEqual((await node2.sqlQuery(db.id, 'SELECT count(*) FROM orders')).rows, [[1]]);
+    await assert.rejects(node2.withIdempotencyKey(key).sqlExec(db.id, 'INSERT INTO orders (v) VALUES (?)', 'b'),
+      (e) => e instanceof APIError && e.statusCode === 422);
+    const keyed = node1.withIdempotencyKey(unique('order'));
+    assert.strictEqual(keyed.url, node1.url);
+    assert.strictEqual(node1.idempotencyKey, '');
+    await keyed.sqlExec(db.id, 'INSERT INTO orders (v) VALUES (?)', 'b');
+    assert.deepStrictEqual((await node1.sqlQuery(db.id, 'SELECT count(*) FROM orders')).rows, [[2]]);
+  });
+
   it('applies a transaction once, unless its condition holds', async () => {
     await node1.sqlExec(db.id, 'CREATE TABLE IF NOT EXISTS claim (k TEXT PRIMARY KEY)');
     const statements = [{ sql: 'INSERT INTO claim (k) VALUES (?)', args: ['x'] }];

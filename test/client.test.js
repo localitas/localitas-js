@@ -252,3 +252,32 @@ test('a socket core refuses while it is ready is not retried', async () => {
     core.close();
   }
 });
+
+test('a keyed client sends its Idempotency-Key on writes, never on reads, and the client it came from none', async () => {
+  const { DataClient } = require(ROOT);
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    seen.push([req.method + ' ' + req.url, req.headers['idempotency-key'] || '']);
+    res.setHeader('Content-Type', 'application/json');
+    res.end('{}');
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const plain = new DataClient({ url: 'http://127.0.0.1:' + server.address().port });
+    const keyed = plain.withIdempotencyKey('order-42');
+    await keyed.sqlExec('db1', 'INSERT INTO t VALUES (1)');
+    await keyed.deleteDatabase('db1');
+    await keyed.getDatabase('db1');
+    await keyed._do('POST', '/own', {}, { 'Idempotency-Key': 'its-own' });
+    await plain.sqlExec('db1', 'INSERT INTO t VALUES (1)');
+    assert.deepStrictEqual(seen, [
+      ['POST /apps/data/api/databases/db1/exec', 'order-42'],
+      ['DELETE /apps/data/api/databases/db1', 'order-42'],
+      ['GET /apps/data/api/databases/db1', ''],
+      ['POST /own', 'its-own'],
+      ['POST /apps/data/api/databases/db1/exec', ''],
+    ]);
+  } finally {
+    server.close();
+  }
+});
