@@ -321,3 +321,56 @@ describe('DataClient: automation backfills', () => {
     assert.strictEqual((await node1.getBackfill(b.id)).progress.completed, 1);
   });
 });
+
+describe('DataClient: a backfill with params', () => {
+  const node1 = new DataClient({ url: NODE1_URL });
+  const node2 = new DataClient({ url: NODE2_URL });
+  let server;
+  let auto;
+
+  before(async () => {
+    server = http.createServer((req, res) => {
+      req.resume();
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end('{}');
+    });
+    await new Promise((resolve) => server.listen(0, lanIP(), resolve));
+    const name = 'js_backfill_conf_' + process.hrtime.bigint();
+    auto = await node1._do('POST', '/apps/automation/api/automations', {
+      name, description: 'js backfill conf test', trigger_type: 'periodic', is_enabled: true,
+      trigger_config: { periodic: { schedule: '0 * * * *', timezone: 'UTC' } },
+      dag_config: { dag_id: name, name, description: '',
+        params: { city: { type: 'string', default: 'Paris' }, days: { type: 'integer', default: 7, maximum: 30 } },
+        nodes: [
+          { node_id: 'work', node_type: 'http-api', execution_strategy: 'any_node',
+            metadata: { url: 'http://' + lanIP() + ':' + server.address().port + '/work', method: 'POST', max_retries: 0, timeout_ms: 600000,
+              body: { city: '{{params.city}}', days: '{{params.days}}' } } },
+        ] },
+    });
+  });
+  after(async () => {
+    await node1._do('DELETE', '/apps/automation/api/automations/' + auto.id);
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  it('refuses a conf its params refuse and stores one they take on every run', async () => {
+    const hour = new Date();
+    hour.setUTCMinutes(0, 0, 0);
+    const ago = (n) => new Date(hour.getTime() - n * 3600000).toISOString().replace('.000Z', 'Z');
+    await assert.rejects(node2.createBackfill(auto.id, ago(2), ago(1), { conf: { days: 99 } }), (e) => (e.status === 400 || e.statusCode === 400) && /over maximum 30/.test(e.message));
+    assert.deepStrictEqual(await node1.listBackfills(auto.id), []);
+    const b = await node1.createBackfill(auto.id, ago(2), ago(1), { conf: { city: 'Lyon' } });
+    assert.deepStrictEqual(b.conf, { city: 'Lyon' });
+    const runs = (await node2.listRuns(auto.id, { limit: 50 })).filter((r) => r.triggered_by === 'backfill');
+    assert.strictEqual(runs.length, 2);
+    for (const r of runs) {
+      let ans;
+      do {
+        ans = await node2._do('GET', '/apps/automation/api/runs/' + r.id + '/wait?timeout=25s');
+      } while (!ans.finished);
+      assert.deepStrictEqual([ans.run.status, ans.run.event_data], ['completed', { city: 'Lyon', days: 7 }]);
+    }
+    assert.deepStrictEqual((await node2.getBackfill(b.id)).conf, { city: 'Lyon' });
+  });
+});
