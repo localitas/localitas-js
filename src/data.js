@@ -584,6 +584,37 @@ class DataClient {
     return this._do('POST', '/api/users/' + esc(userId) + '/enable');
   }
 
+  // --- Backup keys (admin) ---
+  // The key slots every S3 backup drive's bucket holds, each the backup
+  // master key wrapped by a key a person keeps. A slot is {id, kind
+  // ('recovery' or 'passphrase'), created_at, created_by}; a repository
+  // written is {drive_id, name, location, error}, error empty when written.
+
+  /** {slots, kit_issued}: nothing that opens a slot. */
+  async backupKeys() {
+    return this._do('GET', '/api/cluster/backup/keys');
+  }
+
+  /**
+   * Issue the emergency kit: {kit: {recovery_key, repository_id, slot},
+   * repositories}. The recovery key is in this answer alone: core keeps no
+   * copy. A later kit names the recovery slot it replaces; one that names
+   * none is refused (409).
+   */
+  async issueBackupKit(replaces) {
+    return this._do('POST', '/api/cluster/backup/kit', replaces ? { replaces: replaces } : undefined);
+  }
+
+  /** Add a passphrase slot (at least 12 characters): {slot, repositories}. */
+  async addBackupPassphrase(passphrase) {
+    return this._do('POST', '/api/cluster/backup/keys', { passphrase: passphrase });
+  }
+
+  /** Remove a key slot from the cluster and every repository; the last one is refused (409). */
+  async removeBackupKey(slotId) {
+    return this._do('DELETE', '/api/cluster/backup/keys/' + esc(slotId));
+  }
+
   // --- Time series ---
 
   /**
