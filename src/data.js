@@ -795,8 +795,11 @@ class DataClient {
    * opts.reprocess 'failed' or 'completed' runs again the runs of the range
    * that failed or ended; opts.maxActiveRuns bounds how many run at once
    * (unset: core's 10; 0: no bound of its own); opts.reverse runs the newest
-   * slot first; opts.conf is some of the automation's params. Returns the
-   * backfill with its progress.
+   * slot first; opts.conf is some of the automation's params, checked
+   * against them (core's 400 naming what is wrong), stored on every run the
+   * backfill makes and on each run it reprocesses (none: new runs take the
+   * defaults, reprocessed ones keep theirs). Returns the backfill with its
+   * progress.
    */
   async createBackfill(automationId, from, to, opts) {
     opts = opts || {};
